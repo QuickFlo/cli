@@ -47,7 +47,9 @@ export type TokenRef = { kind: 'token'; token: string };
 // any non-`@`/non-`/` chars so semver pre-release / build metadata work
 // without baking in a strict semver regex (the API is the source of truth
 // on what's a valid version string).
-const CANONICAL_RE = /^@([a-z0-9]+)\/([a-z0-9][a-z0-9-]*)(?:@([^@/]+))?$/i;
+// An organization's short name can contain hyphens (`quickflo-tools`), as the
+// platform's own pattern allows.
+const CANONICAL_RE = /^@([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9-]*)(?:@([^@/]+))?$/i;
 
 export const TOKEN_PREFIX = 'qfi_';
 
