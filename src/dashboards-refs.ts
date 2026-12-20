@@ -12,6 +12,17 @@ import { type ApiClient, apiFetch } from './api.ts';
 import { UserError } from './errors.ts';
 import { detectLookup, UUID_RE } from './refs.ts';
 
+/**
+ * The Agent Insights widget has no data source or query of its own. The server
+ * refuses either on it (create and update), and `POST /dashboards/validate`
+ * has no field refs to check on it.
+ */
+const AGENT_INSIGHTS_CHART_TYPE = 'agent-insights';
+
+export function isAgentInsightsWidget(widget: Record<string, unknown>): boolean {
+  return widget['chartType'] === AGENT_INSIGHTS_CHART_TYPE;
+}
+
 export interface DashboardLayoutItem {
   widgetId: string;
   x: number;
@@ -86,6 +97,8 @@ export interface CalculatedField {
   expression: Record<string, unknown>;
   formula?: string;
   measure?: boolean;
+  /** Display format in every widget unless the widget sets its own. */
+  format?: 'number' | 'percent' | 'duration';
 }
 
 /**

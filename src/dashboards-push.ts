@@ -27,13 +27,14 @@ import {
   type DashboardWithWidgets,
   fetchDashboardList,
   fetchDataSources,
+  isAgentInsightsWidget,
 } from './dashboards-refs.ts';
 import { UserError } from './errors.ts';
 import { info, warn } from './log.ts';
 import { UUID_RE } from './refs.ts';
 import { openSession } from './session.ts';
 
-interface DashboardFile {
+export interface DashboardFile {
   id?: string;
   name: string;
   description?: string | null;
@@ -61,13 +62,44 @@ async function readDir(dir: string): Promise<string[]> {
 }
 
 export function widgetPayload(w: Record<string, unknown>): Record<string, unknown> {
+  const displayConfig = w['displayConfig'] !== undefined
+    ? { displayConfig: w['displayConfig'] }
+    : {};
+  // `pull` writes an Agent Insights widget with `dataSourceId: null` and an
+  // empty `queryConfig`; sending either back fails the whole push.
+  if (isAgentInsightsWidget(w)) {
+    return { title: w['title'], chartType: w['chartType'], ...displayConfig };
+  }
   return {
     title: w['title'],
     chartType: w['chartType'],
     dataSourceId: w['dataSourceId'],
     queryConfig: w['queryConfig'] ?? {},
-    ...(w['displayConfig'] !== undefined ? { displayConfig: w['displayConfig'] } : {}),
+    ...displayConfig,
   };
+}
+
+/**
+ * Metadata PATCH body for an existing dashboard. `isDefault` is sent only when
+ * it changes: re-sending the value a dashboard already has is never needed, and
+ * servers before the fix cleared the flag when the default dashboard was saved
+ * as default again.
+ */
+export function dashboardMetaBody(
+  file: DashboardFile,
+  current: { isDefault?: boolean },
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    name: file.name,
+    description: file.description ?? null,
+    timezone: file.timezone ?? null,
+    filterConfig: file.filterConfig ?? null,
+    filterDefaults: file.filterDefaults ?? null,
+  };
+  if (file.isDefault !== undefined && file.isDefault !== (current.isDefault ?? false)) {
+    body['isDefault'] = file.isDefault;
+  }
+  return body;
 }
 
 /** Every data-source id a file's widgets/filters reference. */
@@ -250,15 +282,6 @@ async function pushOne(
     }
   }
 
-  const metaBody: Record<string, unknown> = {
-    name: file.name,
-    description: file.description ?? null,
-    timezone: file.timezone ?? null,
-    filterConfig: file.filterConfig ?? null,
-    filterDefaults: file.filterDefaults ?? null,
-  };
-  if (file.isDefault !== undefined) metaBody['isDefault'] = file.isDefault;
-
   if (!target) {
     // CREATE
     info(`  ${colors.green('+')} ${label} ${colors.dim('(new dashboard)')}`);
@@ -308,7 +331,7 @@ async function pushOne(
   }
   await apiFetch<Dashboard>(client, `/dashboards/${target.id}`, {
     method: 'PATCH',
-    body: JSON.stringify(metaBody),
+    body: JSON.stringify(dashboardMetaBody(file, target)),
   });
   const idMap = await reconcileWidgets(
     client,

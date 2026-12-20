@@ -104,6 +104,29 @@ Deno.test('schema snapshot carries both computed-field families, without server 
   }]);
 });
 
+Deno.test('export carries a calculated field format, so a percent survives the move', () => {
+  const withFormat = {
+    ...source,
+    recordSchema: {
+      ...source.recordSchema,
+      calculatedFields: [{
+        id: 'cf-2',
+        name: 'occupancy',
+        label: 'Occupancy',
+        type: 'number',
+        expression: { type: 'Literal', value: 1 },
+        formula: 'SUM([a]) / SUM([b])',
+        format: 'percent',
+      }],
+    },
+  } as typeof source;
+  const payload = buildExportPayload(dash, [withFormat]);
+  const sources = payload['dataSources'] as Array<
+    { schema: { calculatedFields?: Array<Record<string, unknown>> } }
+  >;
+  assertEquals(sources[0].schema.calculatedFields?.[0]?.['format'], 'percent');
+});
+
 Deno.test('portable export preserves measure display metadata and rewrites qualified keys', () => {
   const payload = buildExportPayload(dash, [source]);
   const widgets = payload['widgets'] as Array<{ displayConfig?: Record<string, unknown> }>;

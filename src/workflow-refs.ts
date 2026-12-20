@@ -13,6 +13,8 @@ export interface WorkflowRef {
   id: string;
   suid?: string;
   name: string;
+  /** Set on a workflow installed from a package. */
+  packageInstallId?: string | null;
 }
 
 interface WorkflowListResponse {
@@ -50,8 +52,21 @@ export async function resolveWorkflowNames(
   client: ApiClient,
   workflowIds: Iterable<string>,
 ): Promise<Map<string, string>> {
+  const rows = await resolveWorkflowsById(client, workflowIds);
+  return new Map([...rows].map(([id, wf]) => [id, wf.name]));
+}
+
+/**
+ * Batch-resolve workflow IDs → rows, for callers that also need to know
+ * whether a workflow was installed from a package. IDs that don't resolve are
+ * absent from the result.
+ */
+export async function resolveWorkflowsById(
+  client: ApiClient,
+  workflowIds: Iterable<string>,
+): Promise<Map<string, WorkflowRef>> {
   const ids = [...new Set(workflowIds)];
-  const out = new Map<string, string>();
+  const out = new Map<string, WorkflowRef>();
   if (ids.length === 0) return out;
 
   const params = new URLSearchParams();
@@ -70,7 +85,7 @@ export async function resolveWorkflowNames(
     `/workflows?${params.toString()}`,
   );
   for (const wf of res.data ?? []) {
-    out.set(wf.id, wf.name);
+    out.set(wf.id, wf);
   }
   return out;
 }

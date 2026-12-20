@@ -166,3 +166,73 @@ Deno.test('roundtrip: pull output feeds straight into push payload', () => {
   assertEquals('secret' in webhook, false);
   assertEquals(webhook['authType'], 'token');
 });
+
+function mcpServer(): RemoteTrigger {
+  return {
+    id: 'b1c2d3e4-0000-0000-0000-000000000009',
+    // An MCP server is attached to no workflow.
+    workflowId: null,
+    organizationId: 'org-1',
+    packageInstallId: null,
+    orgSuid: 'acme',
+    type: 'mcp',
+    name: 'ops-tools',
+    enabled: true,
+    triggerCount: 7,
+    config: {
+      mcp: {
+        authType: 'token',
+        secret: 'mcp_supersecretplaintext',
+        tools: [
+          { kind: 'inline', templateId: 'wf-own', requiresApproval: true },
+          { kind: 'pack', packageInstallId: 'install-1' },
+        ],
+      },
+    },
+  };
+}
+
+const mcpMaps = {
+  workflowIdToName: new Map<string, string>(),
+  connectionIdToName: new Map<string, string>(),
+  mcp: {
+    workflowById: new Map([['wf-own', { name: 'Look up order' }]]),
+    packageSlugByInstallId: new Map([['install-1', '@quickflo/five9']]),
+  },
+};
+
+Deno.test('pull: an MCP server file has no workflow, names its tools, and holds no token', () => {
+  const { shape: file, warnings } = buildFileShape(mcpServer(), undefined, mcpMaps);
+  assertEquals(warnings, []);
+  assertEquals(file, {
+    id: 'b1c2d3e4-0000-0000-0000-000000000009',
+    type: 'mcp',
+    name: 'ops-tools',
+    enabled: true,
+    config: {
+      mcp: {
+        authType: 'token',
+        tools: [
+          { kind: 'inline', workflowName: 'Look up order', requiresApproval: true },
+          { kind: 'pack', packageSlug: '@quickflo/five9' },
+        ],
+      },
+    },
+  });
+});
+
+Deno.test('push: an MCP server payload carries no workflow, id or token', () => {
+  const file: TriggerFile = {
+    id: 'b1c2d3e4-0000-0000-0000-000000000009',
+    type: 'mcp',
+    name: 'ops-tools',
+    enabled: false,
+    config: { mcp: { authType: 'token', secret: 'pasted-by-hand', tools: [] } },
+  };
+  assertEquals(buildPayload(file), {
+    type: 'mcp',
+    name: 'ops-tools',
+    enabled: false,
+    config: { mcp: { authType: 'token', tools: [] } },
+  });
+});

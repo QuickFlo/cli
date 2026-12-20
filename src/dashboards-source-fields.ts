@@ -44,6 +44,7 @@ export function projectCalcField(cf: CalculatedField): Record<string, unknown> {
     expression: cf.expression,
     formula: cf.formula,
     measure: cf.measure,
+    format: cf.format,
   });
 }
 
@@ -133,7 +134,12 @@ export function planComputedFieldSync(
         action: 'update',
         name: cf.name,
         targetFieldId: existing.id,
-        body,
+        // An update leaves keys it does not send unchanged, so dropping a
+        // format must be said out loud.
+        body: {
+          ...body,
+          ...(existing.format && !cf.format ? { format: null } : {}),
+        },
       });
     }
   }

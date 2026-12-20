@@ -99,15 +99,14 @@ export async function runTriggersRotateSecret(
   const { client } = await openSession(opts, 'triggers rotate-secret');
   const resolved = await resolveTriggerRef(client, opts.ref, opts.workflow, opts.by);
   const existing = await fetchTrigger(client, resolved.id);
-  const workflowId = (existing['workflowId'] as string | undefined) ?? resolved.workflowId;
-  if (!workflowId) {
-    throw new Error(
-      `Trigger ${resolved.id} has no workflowId — cannot rotate secret.`,
-    );
-  }
+  const workflowId = (existing['workflowId'] as string | null | undefined) ??
+    resolved.workflowId;
+  // An MCP server is attached to no workflow: its token rotates by id alone.
   const trigger = await apiFetch<TriggerWithSecret>(
     client,
-    `/workflows/${workflowId}/triggers/${resolved.id}/regenerate-secret`,
+    workflowId
+      ? `/workflows/${workflowId}/triggers/${resolved.id}/regenerate-secret`
+      : `/triggers/${resolved.id}/regenerate-secret`,
     { method: 'POST' },
   );
   console.error(
@@ -124,7 +123,8 @@ export async function runTriggersRotateSecret(
 export interface TriggersDuplicateOptions {
   ref: string;
   workflow?: string;
-  to: string;
+  /** Target workflow. Required for every trigger but an MCP server. */
+  to?: string;
   name?: string;
   by?: Lookup;
   apiUrl?: string;
@@ -137,11 +137,31 @@ export async function runTriggersDuplicate(
   const { client } = await openSession(opts, 'triggers duplicate');
   const resolved = await resolveTriggerRef(client, opts.ref, opts.workflow, opts.by);
   const existing = await fetchTrigger(client, resolved.id);
-  const sourceWorkflowId = (existing['workflowId'] as string | undefined) ?? resolved.workflowId;
+  const sourceWorkflowId = (existing['workflowId'] as string | null | undefined) ??
+    resolved.workflowId;
   if (!sourceWorkflowId) {
-    throw new Error(
-      `Trigger ${resolved.id} has no workflowId — cannot duplicate.`,
+    // An MCP server is attached to no workflow: the copy is a server too.
+    if (opts.to) {
+      throw new Error('An MCP server is not attached to a workflow. Drop --to.');
+    }
+    const copy = await apiFetch<Record<string, unknown>>(
+      client,
+      `/triggers/${resolved.id}/duplicate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(opts.name === undefined ? {} : { name: opts.name }),
+      },
     );
+    console.error(
+      `${colors.green('✓')} duplicated MCP server ${colors.dim(resolved.id)} → ${
+        colors.dim(String(copy['id']))
+      }`,
+    );
+    console.log(JSON.stringify(copy, null, 2));
+    return;
+  }
+  if (!opts.to) {
+    throw new Error('--to <workflow> is required to duplicate this trigger.');
   }
   const targetWf = await resolveWorkflowRef(client, opts.to);
   const body: Record<string, unknown> = { targetWorkflowId: targetWf.id };

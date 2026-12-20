@@ -396,6 +396,7 @@ quickflo triggers get <trigger-uuid>                       # by UUID
 # Create (the one verb that needs a workflow)
 quickflo triggers create -w 'My Workflow' --type webhook --name primary
 quickflo triggers create -w 'My Workflow' --type schedule --from-file ./daily.json
+quickflo triggers create --type mcp --name ops-tools       # an MCP server takes no workflow
 
 # Update / toggle
 quickflo triggers update primary --enabled false
@@ -406,8 +407,45 @@ quickflo triggers disable primary
 # Lifecycle
 quickflo triggers rotate-secret primary                    # secret printed once
 quickflo triggers duplicate primary --to 'Other Workflow' --name 'Copy'
+quickflo triggers duplicate ops-tools --name ops-tools-2   # an MCP server is copied without --to
 quickflo triggers delete primary --yes
+
+# Round-trip to files (same org or another one)
+quickflo triggers pull -d ./triggers
+quickflo triggers push -d ./triggers --dry-run
+quickflo triggers push -d ./triggers
 ```
+
+Pulled files point at other resources by name, never by id, so they push into
+any org that has resources of the same names. A trigger names its workflow in
+`"workflow"`. An MCP server is attached to no workflow, so its file has none;
+it names what it runs in `config.mcp.tools`:
+
+```json
+{
+  "name": "ops-tools",
+  "type": "mcp",
+  "config": {
+    "mcp": {
+      "authType": "access-token",
+      "tools": [
+        { "kind": "inline", "workflowName": "Look up order" },
+        { "kind": "inline", "workflowName": "get-agent-state", "packageSlug": "@quickflo/five9" },
+        { "kind": "pack", "packageSlug": "@quickflo/five9", "filters": { "only": ["get_*"] } }
+      ]
+    }
+  }
+}
+```
+
+`packageSlug` on a workflow tool says the workflow comes from that installed
+package. On push, a tool whose workflow or package is not in the target org
+fails that file: push the workflows and install the packages first. Secrets
+and server tokens are never written to a file or sent from one.
+
+`"readOnly": true` in `config.mcp` makes the server offer only tools tagged
+`read`. To turn it off with a push, write `"readOnly": false`: a file without
+the key leaves the stored setting as it is.
 
 ## Data stores
 

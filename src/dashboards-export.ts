@@ -310,6 +310,7 @@ export function buildExportPayload(
               expression: cf.expression,
               formula: cf.formula,
               measure: cf.measure,
+              ...(cf.format ? { format: cf.format } : {}),
             })),
             windowDimensions: ds.recordSchema.windowDimensions?.map((wd) => ({
               name: wd.name,

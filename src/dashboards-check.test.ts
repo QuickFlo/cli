@@ -108,3 +108,21 @@ Deno.test('forwards malformed display settings so the server can reject them', (
     );
   }
 });
+
+Deno.test('leaves out an Agent Insights widget, which has no source or query to check', () => {
+  const payload = toValidatePayload({
+    widgets: [
+      { id: 'data', title: 'Dials', dataSourceId: 'ds_abc', queryConfig: {} },
+      {
+        id: 'briefing',
+        title: 'Briefing',
+        chartType: 'agent-insights',
+        dataSourceId: null,
+        queryConfig: {},
+        displayConfig: { insights: { goal: 'Brief the ops lead' } },
+      },
+    ],
+  });
+
+  assertEquals(payload.widgets.map((w) => w.id), ['data']);
+});

@@ -1,14 +1,17 @@
 /**
- * `quickflo triggers create --workflow <ref>` — create a trigger for a workflow.
+ * `quickflo triggers create` — create a trigger.
  *
- * Create is the one verb that genuinely needs a parent workflow ref (the
- * backend mounts it at `POST /workflows/:wfId/triggers`), so `--workflow`
- * stays required here.
+ * A trigger that starts a workflow needs a parent workflow ref (the backend
+ * mounts it at `POST /workflows/:wfId/triggers`), so `--workflow` is required
+ * for those. An MCP server starts no workflow: its tools are the workflows it
+ * runs, so it is created at `POST /triggers` and takes no `--workflow`.
  *
- * Mode A — minimal webhook (no `--from-file`):
+ * Mode A — minimal (no `--from-file`):
  *   `triggers create -w <wf> --type webhook [--name X]`
  *   builds a default `{ type: 'webhook', config: { webhook: { method: POST, authType: token, ... } } }`
  *   payload server-side (same defaults as `workflows push -w`).
+ *   `triggers create --type mcp --name X`
+ *   builds a server with access-token auth and no tools.
  *
  * Mode B — file (`--from-file <json>`):
  *   reads the JSON body verbatim and POSTs it. `--type` and `--name` override
@@ -21,7 +24,7 @@ import { type Lookup } from './refs.ts';
 import { resolveWorkflowRef } from './workflow-refs.ts';
 import { openSession } from './session.ts';
 
-type TriggerType = 'webhook' | 'schedule' | 'event' | 'form';
+type TriggerType = 'webhook' | 'schedule' | 'event' | 'form' | 'mcp';
 
 const DEFAULT_WEBHOOK_CONFIG = {
   webhook: {
@@ -36,9 +39,20 @@ function buildMinimalPayload(
   type: TriggerType,
   name: string | undefined,
 ): Record<string, unknown> {
+  if (type === 'mcp') {
+    // The name is the last segment of the server's URL.
+    if (!name) {
+      throw new Error('--type mcp requires --name (it is part of the server URL)');
+    }
+    return {
+      type: 'mcp',
+      name,
+      config: { mcp: { authType: 'access-token', tools: [] } },
+    };
+  }
   if (type !== 'webhook') {
     throw new Error(
-      `--type ${type} requires --from-file (only webhook has a minimal default)`,
+      `--type ${type} requires --from-file (only webhook and mcp have a minimal default)`,
     );
   }
   const body: Record<string, unknown> = {
@@ -49,8 +63,32 @@ function buildMinimalPayload(
   return body;
 }
 
+/**
+ * Where a trigger is created. An MCP server is attached to no workflow; every
+ * other type starts one. The server enforces the same rule: this fails early
+ * with the flag to fix.
+ */
+export function triggerCreatePath(
+  type: unknown,
+  workflowId: string | undefined,
+): string {
+  if (type === 'mcp') {
+    if (workflowId) {
+      throw new Error(
+        'An MCP server is not attached to a workflow. Drop --workflow.',
+      );
+    }
+    return '/triggers';
+  }
+  if (!workflowId) {
+    throw new Error(`A ${String(type)} trigger starts a workflow. Pass --workflow.`);
+  }
+  return `/workflows/${workflowId}/triggers`;
+}
+
 export interface TriggersCreateOptions {
-  workflow: string;
+  /** Required for every type but `mcp`, which takes none. */
+  workflow?: string;
   type?: TriggerType;
   name?: string;
   fromFile?: string;
@@ -89,7 +127,6 @@ export async function runTriggersCreate(
   opts: TriggersCreateOptions,
 ): Promise<void> {
   const { client } = await openSession(opts, 'triggers create');
-  const wf = await resolveWorkflowRef(client, opts.workflow, opts.by);
 
   let body: Record<string, unknown>;
   if (opts.fromFile) {
@@ -109,9 +146,14 @@ export async function runTriggersCreate(
     applyWebhookSecret(body, opts.secret);
   }
 
+  // Check the pairing before resolving the workflow, so a missing or extra
+  // --workflow is reported as that.
+  triggerCreatePath(body['type'], opts.workflow);
+  const wf = opts.workflow ? await resolveWorkflowRef(client, opts.workflow, opts.by) : undefined;
+
   const trigger = await apiFetch<Record<string, unknown>>(
     client,
-    `/workflows/${wf.id}/triggers`,
+    triggerCreatePath(body['type'], wf?.id),
     { method: 'POST', body: JSON.stringify(body) },
   );
   console.error(

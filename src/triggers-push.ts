@@ -9,6 +9,11 @@
  * unique per org — so re-pushing updates in place. Secrets never round-trip:
  * a new webhook secret is minted server-side on create, and an existing
  * trigger's secret is left untouched on update.
+ *
+ * An MCP server (`type: "mcp"`) is attached to no workflow, so its file has no
+ * `"workflow"`. It is matched by name among the org's servers, and what it
+ * runs — `config.mcp.tools` — is resolved from names to this org's ids (see
+ * trigger-mcp-refs.ts). A tool name that does not resolve fails the file.
  */
 
 import { colors } from '@cliffy/ansi/colors';
@@ -19,6 +24,13 @@ import {
   collectFormWorkflowNames,
   formRefsToIds,
 } from './trigger-form-refs.ts';
+import {
+  collectMcpToolNames,
+  mcpToolsToIds,
+  type RefResolution,
+  workflowRefKey,
+} from './trigger-mcp-refs.ts';
+import { listOrgInstalls, type OrgInstall, pickInstallForSlug } from './package-installs.ts';
 import { openSession } from './session.ts';
 
 /**
@@ -29,8 +41,11 @@ import { openSession } from './session.ts';
 export interface TriggerFile {
   /** Preserved from pull for same-org rename-stable matching; not sent on create. */
   id?: string;
-  /** Parent workflow, by name. Required — this is the association. */
-  workflow: string;
+  /**
+   * Parent workflow, by name — this is the association. Required for every
+   * type but `mcp`, whose file must not have one.
+   */
+  workflow?: string;
   type: string;
   name: string;
   enabled?: boolean;
@@ -55,7 +70,7 @@ interface CreatedTrigger {
   id: string;
   webhookUrl?: string;
   formUrl?: string;
-  config?: { webhook?: { secret?: string } };
+  config?: { webhook?: { secret?: string }; mcp?: { secret?: string } };
 }
 
 interface PushResult {
@@ -209,6 +224,11 @@ function sanitizeConfig(
     delete schedule['qstashScheduleId'];
     delete schedule['nextRun'];
   }
+  // An MCP server's token is generated server-side and kept on update.
+  const mcp = out['mcp'] as Record<string, unknown> | undefined;
+  if (mcp) {
+    delete mcp['secret'];
+  }
   return out;
 }
 
@@ -274,12 +294,166 @@ function updateTrigger(
   );
 }
 
+/** Shown where another trigger's result names its workflow. */
+const NO_WORKFLOW = '—';
+
+/** Lookups one push run shares across its files. */
+interface PushContext {
+  /** The org's package installs, listed once and only if a server needs them. */
+  installs?: Promise<OrgInstall[]>;
+}
+
+/** A workflow from an installed package, by name within that install. */
+async function resolvePackagedWorkflow(
+  client: ApiClient,
+  name: string,
+  packageSlug: string,
+  installId: string,
+): Promise<RefResolution> {
+  const params = new URLSearchParams();
+  params.set('where[name][$eq]', name);
+  params.set('where[organizationId][$eq]', client.orgId);
+  params.set('where[packageInstallId][$eq]', installId);
+  params.set('options[limit]', '2');
+  const res = await apiFetch<{ data: ExistingWorkflow[] }>(
+    client,
+    `/workflows?${params.toString()}`,
+  );
+  const matches = res.data ?? [];
+  if (matches.length === 1) return { id: matches[0].id };
+  return {
+    error: matches.length === 0
+      ? `package "${packageSlug}" has no workflow named "${name}" in this organization`
+      : `package "${packageSlug}" has more than one workflow named "${name}"`,
+  };
+}
+
+/**
+ * Resolve an MCP server file's tool names to this org's ids. Hard: any name
+ * that does not resolve throws, so a server is never pushed with a tool
+ * quietly missing. (Pure rewrite lives in trigger-mcp-refs.ts; this does the
+ * lookups it needs.)
+ */
+async function resolveMcpToolRefs(
+  client: ApiClient,
+  config: Record<string, unknown> | undefined,
+  ctx: PushContext,
+): Promise<Record<string, unknown> | undefined> {
+  const names = collectMcpToolNames(config);
+  const slugs = new Set([
+    ...names.packageSlugs,
+    ...names.workflows.flatMap((ref) => (ref.packageSlug ? [ref.packageSlug] : [])),
+  ]);
+  const installBySlug = new Map<string, RefResolution>();
+  if (slugs.size > 0) {
+    ctx.installs ??= listOrgInstalls(client);
+    const installs = await ctx.installs;
+    for (const slug of slugs) installBySlug.set(slug, pickInstallForSlug(installs, slug));
+  }
+
+  const workflowByKey = new Map<string, RefResolution>();
+  await Promise.all(
+    [...new Map(names.workflows.map((ref) => [workflowRefKey(ref), ref]))].map(
+      async ([key, ref]) => {
+        if (!ref.packageSlug) {
+          try {
+            workflowByKey.set(key, { id: (await resolveWorkflowByName(client, ref.name)).id });
+          } catch (e) {
+            workflowByKey.set(key, { error: (e as Error).message });
+          }
+          return;
+        }
+        const install = installBySlug.get(ref.packageSlug);
+        if (!install || 'error' in install) {
+          workflowByKey.set(key, install ?? { error: `package "${ref.packageSlug}" not found` });
+          return;
+        }
+        workflowByKey.set(
+          key,
+          await resolvePackagedWorkflow(client, ref.name, ref.packageSlug, install.id),
+        );
+      },
+    ),
+  );
+
+  const { config: resolved, problems } = mcpToolsToIds(config, { workflowByKey, installBySlug });
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  return resolved;
+}
+
+/** The org's own MCP server with this id or name, if there is one. */
+async function findExistingMcpServer(
+  client: ApiClient,
+  def: TriggerFile,
+): Promise<ExistingTrigger | undefined> {
+  const lookup = async (field: 'id' | 'name', value: string) => {
+    const params = new URLSearchParams();
+    params.set('where[type][$eq]', 'mcp');
+    params.set(`where[${field}][$eq]`, value);
+    params.set('options[limit]', '10');
+    const res = await apiFetch<{ data: ExistingTrigger[] }>(
+      client,
+      `/triggers?${params.toString()}`,
+    );
+    // Only ever match/update org-owned servers — the installer owns package rows.
+    return (res.data ?? []).find((t) => !t.packageInstallId);
+  };
+  return (def.id ? await lookup('id', def.id) : undefined) ?? await lookup('name', def.name);
+}
+
+/** An MCP server is attached to no workflow: it is upserted at `/triggers`. */
+async function pushMcpServerFile(
+  client: ApiClient,
+  filename: string,
+  def: TriggerFile,
+  dryRun: boolean,
+  ctx: PushContext,
+): Promise<PushResult> {
+  def = { ...def, config: await resolveMcpToolRefs(client, def.config, ctx) };
+  const match = await findExistingMcpServer(client, def);
+  const result = { filename, triggerName: def.name, workflowName: NO_WORKFLOW };
+
+  if (dryRun) {
+    console.error(
+      `  ${colors.dim(`(dry-run) would ${match ? 'update' : 'create'} MCP server`)} ${
+        colors.cyan(def.name)
+      }`,
+    );
+    return { ...result, action: 'skipped' };
+  }
+
+  if (match) {
+    // PATCH accepts { name?, enabled?, config? }; type is immutable post-create.
+    const body = buildPayload(def);
+    delete body['type'];
+    await apiFetch<CreatedTrigger>(client, `/triggers/${match.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+    console.error(`  ${colors.green('✓')} updated ${colors.dim(match.id)}`);
+    return { ...result, action: 'updated' };
+  }
+  const created = await apiFetch<CreatedTrigger>(client, '/triggers', {
+    method: 'POST',
+    body: JSON.stringify({ ...buildPayload(def), organizationId: client.orgId }),
+  });
+  console.error(`  ${colors.green('✓')} created ${colors.dim(created.id)}`);
+  return { ...result, action: 'created', secret: created.config?.mcp?.secret };
+}
+
 async function pushTriggerFile(
   client: ApiClient,
   filename: string,
   def: TriggerFile,
   dryRun: boolean,
+  ctx: PushContext,
 ): Promise<PushResult> {
+  if (def.type === 'mcp') {
+    return pushMcpServerFile(client, filename, def, dryRun, ctx);
+  }
+  if (!def.workflow) {
+    throw new Error(`missing 'workflow' (the parent workflow name)`);
+  }
   // Fail loudly if the parent workflow doesn't exist yet (push workflows first).
   const wf = await resolveWorkflowByName(client, def.workflow);
 
@@ -362,6 +536,7 @@ export async function runTriggersPush(opts: TriggersPushOptions): Promise<void> 
   );
 
   const results: PushResult[] = [];
+  const ctx: PushContext = {};
   for (const filePath of files) {
     const filename = filePath.split('/').pop() || filePath;
     let def: TriggerFile;
@@ -383,7 +558,13 @@ export async function runTriggersPush(opts: TriggersPushOptions): Promise<void> 
     const problems: string[] = [];
     if (!def.name) problems.push(`missing 'name'`);
     if (!def.type) problems.push(`missing 'type'`);
-    if (!def.workflow) problems.push(`missing 'workflow' (the parent workflow name)`);
+    if (def.type === 'mcp') {
+      if (def.workflow) {
+        problems.push(`an MCP server is attached to no workflow: remove 'workflow'`);
+      }
+    } else if (!def.workflow) {
+      problems.push(`missing 'workflow' (the parent workflow name)`);
+    }
     console.error(
       `\n${colors.bold(`[${filename}]`)} → ${colors.cyan(def.name ?? '?')}`,
     );
@@ -400,13 +581,13 @@ export async function runTriggersPush(opts: TriggersPushOptions): Promise<void> 
     }
 
     try {
-      results.push(await pushTriggerFile(client, filename, def, opts.dryRun));
+      results.push(await pushTriggerFile(client, filename, def, opts.dryRun, ctx));
     } catch (e) {
       console.error(`  ${colors.red('✗')} ${(e as Error).message}`);
       results.push({
         filename,
         triggerName: def.name,
-        workflowName: def.workflow,
+        workflowName: def.workflow ?? NO_WORKFLOW,
         action: 'failed',
         error: (e as Error).message,
       });
@@ -424,11 +605,12 @@ export async function runTriggersPush(opts: TriggersPushOptions): Promise<void> 
   );
 
   // Stdout: capturable URL + one-time secret for each newly created trigger.
-  const withSecret = results.filter((r) => r.url);
+  // A new MCP server in token mode has a secret and no computed URL.
+  const withSecret = results.filter((r) => r.url || r.secret);
   if (!opts.dryRun && withSecret.length > 0) {
     console.log('');
     for (const r of withSecret) {
-      console.log(r.url);
+      if (r.url) console.log(r.url);
       if (r.secret) console.log(r.secret);
       console.log('');
     }

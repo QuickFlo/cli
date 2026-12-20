@@ -13,14 +13,20 @@ import { colors } from '@cliffy/ansi/colors';
 import { join, resolve } from '@std/path';
 import { type ApiClient, apiFetch } from './api.ts';
 import { buildListParams, type ListOptions } from './filters.ts';
-import { resolveInstallAddresses } from './package-installs.ts';
+import { listOrgInstalls, resolveInstallAddresses } from './package-installs.ts';
 import { type Lookup } from './refs.ts';
-import { resolveWorkflowNames, resolveWorkflowRef } from './workflow-refs.ts';
+import { resolveWorkflowRef, resolveWorkflowsById } from './workflow-refs.ts';
 import {
   collectFormCredentialIds,
   collectFormWorkflowIds,
   formRefsToNames,
 } from './trigger-form-refs.ts';
+import {
+  collectMcpToolIds,
+  type McpNameMaps,
+  mcpToolsToNames,
+  type WorkflowNameRef,
+} from './trigger-mcp-refs.ts';
 import { openSession } from './session.ts';
 
 /**
@@ -33,7 +39,8 @@ import { openSession } from './session.ts';
  */
 export interface RemoteTrigger {
   id: string;
-  workflowId?: string;
+  /** Null for an MCP server, which is attached to no workflow. */
+  workflowId?: string | null;
   packageInstallId?: string | null;
   type: string;
   name?: string;
@@ -59,7 +66,9 @@ interface PullResult {
  * (not allowlist) so a new server field flows through without a CLI patch.
  *
  * `workflowId` is stripped and replaced by `workflow: "<name>"` — the whole
- * point of the feature. `id` is preserved (like workflows) so a same-org
+ * point of the feature. An MCP server is attached to no workflow, so its file
+ * has no `workflow`: what it runs is `config.mcp.tools`, written by name (see
+ * trigger-mcp-refs.ts). `id` is preserved (like workflows) so a same-org
  * re-push finds the same row by id even after a rename; cross-org pushes fall
  * back to name matching since trigger ids can't be pinned on create.
  *
@@ -93,6 +102,8 @@ const SERVER_MANAGED_FIELDS = new Set([
  * into git, and secrets are environment-local by design (a fresh secret is
  * minted server-side on create; an existing one is left untouched on update).
  *
+ * `config.mcp.secret` (an MCP server's token) is dropped for the same reason.
+ *
  * `config.webhook.path` is auto-generated; `config.schedule.qstashScheduleId`
  * / `config.schedule.nextRun` are QStash runtime state the server re-syncs.
  */
@@ -111,13 +122,25 @@ function sanitizeConfig(
     delete schedule['qstashScheduleId'];
     delete schedule['nextRun'];
   }
+  const mcp = out['mcp'] as Record<string, unknown> | undefined;
+  if (mcp) {
+    delete mcp['secret'];
+  }
   return out;
 }
 
+/**
+ * `workflowName` is the parent workflow's name, or undefined for an MCP
+ * server, which has none.
+ */
 export function buildFileShape(
   trigger: RemoteTrigger,
-  workflowName: string,
-  refMaps?: { workflowIdToName: Map<string, string>; connectionIdToName: Map<string, string> },
+  workflowName: string | undefined,
+  refMaps?: {
+    workflowIdToName: Map<string, string>;
+    connectionIdToName: Map<string, string>;
+    mcp?: McpNameMaps;
+  },
 ): { shape: Record<string, unknown>; warnings: string[] } {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(trigger)) {
@@ -127,7 +150,7 @@ export function buildFileShape(
     out[key] = value;
   }
   // Name-based association: the file points at the workflow by name, not UUID.
-  out['workflow'] = workflowName;
+  if (workflowName !== undefined) out['workflow'] = workflowName;
   let config = sanitizeConfig(trigger.config);
   // Form triggers: rewrite nested workflow + connection id refs to names so
   // they round-trip across orgs.
@@ -135,9 +158,14 @@ export function buildFileShape(
     workflowIdToName: refMaps?.workflowIdToName ?? new Map(),
     connectionIdToName: refMaps?.connectionIdToName ?? new Map(),
   });
-  config = rewritten;
+  // MCP servers: rewrite each tool's workflow or package install id to a name.
+  const { config: named, warnings: toolWarnings } = mcpToolsToNames(rewritten, {
+    workflowById: refMaps?.mcp?.workflowById ?? new Map(),
+    packageSlugByInstallId: refMaps?.mcp?.packageSlugByInstallId ?? new Map(),
+  });
+  config = named;
   if (config !== undefined) out['config'] = config;
-  return { shape: out, warnings };
+  return { shape: out, warnings: [...warnings, ...toolWarnings] };
 }
 
 function slugify(name: string): string {
@@ -300,10 +328,15 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
   // Includes each trigger's parent workflow AND any workflows referenced from
   // form configs (prefill / confirmation / chat.endedWorkflow), which may be
   // different workflows than the trigger's own — so we always batch-resolve.
+  // An MCP server has no parent workflow; the workflows it runs are its tools.
   const referencedIds = new Set<string>();
+  let hasMcpTools = false;
   for (const t of triggers) {
     if (t.workflowId) referencedIds.add(t.workflowId);
     for (const id of collectFormWorkflowIds(t.config)) referencedIds.add(id);
+    const tools = collectMcpToolIds(t.config);
+    for (const id of tools.workflowIds) referencedIds.add(id);
+    hasMcpTools ||= tools.workflowIds.length > 0 || tools.installIds.length > 0;
   }
   if (scopeWorkflow) referencedIds.add(scopeWorkflow.id);
 
@@ -313,10 +346,26 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
     for (const id of collectFormCredentialIds(t.config)) credentialIds.add(id);
   }
 
-  const [workflowNames, connectionNames] = await Promise.all([
-    resolveWorkflowNames(client, referencedIds),
+  // The org's installs are only needed to name a server's tools.
+  const [workflowRows, connectionNames, installs] = await Promise.all([
+    resolveWorkflowsById(client, referencedIds),
     resolveConnectionNames(client, credentialIds),
+    hasMcpTools ? listOrgInstalls(client) : Promise.resolve([]),
   ]);
+  const workflowNames = new Map([...workflowRows].map(([id, wf]) => [id, wf.name]));
+  const packageSlugByInstallId = new Map(installs.map((install) => [install.id, install.slug]));
+  // A tool workflow from a package is named with its package's slug. One whose
+  // install cannot be named is left out of the map, so it is not mistaken for
+  // one of the org's own workflows.
+  const toolWorkflowById = new Map<string, WorkflowNameRef>();
+  for (const [id, wf] of workflowRows) {
+    if (!wf.packageInstallId) {
+      toolWorkflowById.set(id, { name: wf.name });
+      continue;
+    }
+    const packageSlug = packageSlugByInstallId.get(wf.packageInstallId);
+    if (packageSlug) toolWorkflowById.set(id, { name: wf.name, packageSlug });
+  }
 
   // Provenance for package rows (only when --include-packages surfaced any).
   const installIds = triggers
@@ -345,8 +394,12 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
       skippedUnnamed++;
       continue;
     }
-    const wfName = trigger.workflowId ? workflowNames.get(trigger.workflowId) : undefined;
-    if (!wfName) {
+    // An MCP server is attached to no workflow, so it has none to resolve.
+    const isMcpServer = trigger.type === 'mcp';
+    const wfName = !isMcpServer && trigger.workflowId
+      ? workflowNames.get(trigger.workflowId)
+      : undefined;
+    if (!wfName && !isMcpServer) {
       console.error(
         `  ${colors.yellow('!')} skipping trigger ${colors.cyan(trigger.name)} ${
           colors.dim(trigger.id)
@@ -360,6 +413,7 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
     const { shape, warnings } = buildFileShape(trigger, wfName, {
       workflowIdToName: workflowNames,
       connectionIdToName: connectionNames,
+      mcp: { workflowById: toolWorkflowById, packageSlugByInstallId },
     });
     const payload = JSON.stringify(shape, null, 2) + '\n';
 
@@ -369,7 +423,7 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
     const provenance = pkgAddr ? ` ${colors.dim(`[from ${pkgAddr}]`)}` : '';
     console.error(
       `\n${colors.bold(`[${filename}]`)} ← ${colors.cyan(trigger.name)} ${
-        colors.dim(`(${trigger.type} → ${wfName})`)
+        colors.dim(wfName ? `(${trigger.type} → ${wfName})` : `(${trigger.type})`)
       }${provenance}`,
     );
     for (const w of warnings) console.error(`  ${colors.yellow('!')} ${w}`);

@@ -23,6 +23,7 @@
 
 import { colors } from '@cliffy/ansi/colors';
 import { apiFetch } from './api.ts';
+import { isAgentInsightsWidget } from './dashboards-refs.ts';
 import { openSession } from './session.ts';
 import { UserError, ValidationError } from './errors.ts';
 import {
@@ -56,12 +57,14 @@ export interface ValidatableWidgetPayload {
 /**
  * Pure: map a dashboard file's widgets to the validate payload. Keeps `id` and
  * `title` when present purely so the server can anchor each finding to a
- * widget the reader can locate in their file.
+ * widget the reader can locate in their file. An Agent Insights widget is left
+ * out: it has no source or query, so there is nothing for the server to check.
  */
 export function toValidatePayload(
   file: DashboardFileLike,
 ): { widgets: ValidatableWidgetPayload[] } {
-  const widgets = (file.widgets ?? []).map((w) => {
+  const dataWidgets = (file.widgets ?? []).filter((w) => !isAgentInsightsWidget(w));
+  const widgets = dataWidgets.map((w) => {
     const id = w['id'];
     const title = w['title'];
     const dataSourceId = w['dataSourceId'];

@@ -38,7 +38,7 @@ Two field families are defined on the **source**, not the widget, and widgets re
 
 ```bash
 quickflo dashboards sources fields <src>                     # list both families (names, formulas, ids)
-quickflo dashboards sources calc-field set <src> -f f.json   # upsert by name: {name, label, type, expression, formula?, measure?}
+quickflo dashboards sources calc-field set <src> -f f.json   # upsert by name: {name, label, type, expression, formula?, measure?, format?}
 quickflo dashboards sources calc-field delete <src> <name>
 quickflo dashboards sources window-dim set <src> -f f.json   # upsert by name: {name, label, function, partitionBy, orderBy, ...}
 quickflo dashboards sources window-dim delete <src> <name>
@@ -96,7 +96,7 @@ Widget reconcile on `push` is by `id`: a **UUID** `id` updates that widget in pl
 
 Three layers, all AND-ed at query time.
 
-**Structured rows** — `filters: [{ dimension, operator, values }]`. Rows AND together. Within one `equals` row, multiple values are OR (SQL `IN`), so "status is A or B" is ONE row with two values. Operators: `equals`, `notEquals`, `contains`, `notContains`, `gt`, `gte`, `lt`, `lte`, `set`, `notSet`.
+**Structured rows** — `filters: [{ dimension, operator, values }]`. Rows AND together. Within one `equals` row, multiple values are OR (SQL `IN`), so "status is A or B" is ONE row with two values. Operators: `equals`, `notEquals`, `contains`, `notContains`, `gt`, `gte`, `lt`, `lte`, `set`, `notSet`, `hasValue` (not null and not empty text).
 
 > Every operator except `equals` takes **exactly one** value. Give `notEquals` two values and the engine **silently drops the row** — the filter vanishes and the widget matches everything. "Not A and not B" is two `notEquals` rows.
 
@@ -120,7 +120,7 @@ Filters apply BEFORE aggregation (SQL `WHERE`), including on calculated fields �
 - `stat-card` — one headline number (one measure, no dimensions).
 - `bar` — categorical comparison; also top-N with `order` + `limit`.
 - `line` / `area` — trends over time (needs a timeDimension with a granularity). Area emphasizes volume.
-- `pie` / `doughnut` — share of a whole, LOW cardinality only (≤ ~8 values).
+- `pie` / `doughnut` — share of a whole, LOW cardinality only (≤ ~8 values). Never with a calculated field computed from totals (a share or rate such as occupancy): slices add values up, and those do not add up, so the widget shows an explanation instead of a chart. Use a bar chart or stat card.
 - `funnel` — ordered stage drop-off.
 - `table` — raw rows, many columns. Good default for detail.
 - `stats-table` — one row per dimension value, several measure columns (leaderboards).
@@ -133,6 +133,8 @@ Layout is a 12-column grid: stat-cards read well at `w=3 h=2`, charts at `w=6 h=
 Read this when creating or editing a pivot, setting color targets, or explaining heatmap colors.
 Formatting belongs in the widget's `displayConfig.pivotConfig`; query fields remain in `queryConfig`.
 Copy source aliases and measure keys from the discovered schema. The `ds_example` references below are illustrative.
+
+Totals (`showTotals`, on by default) are calculated by the database over the records behind each total, never by adding cells up, so an average, a distinct count, or a share such as occupancy totals correctly. A value filter hides cells but a total still covers every record the record filters allow. The pivot leaves out records with no row or column value. A metrics pivot totals each metric in its TOTAL column and has no bottom TOTAL row, because different metrics do not add up. To check a pivot's totals from the CLI, send its query with `"totals": true` (`dashboards query -f q.json --raw`) and read `totals`: one entry per smaller grouping, `dimensions: []` being the grand total.
 
 ### Choose the pivot orientation
 
@@ -187,12 +189,65 @@ For example, `negative` with limits 99, 99.5, 100 makes every value at or below 
 
 ### Units and ratio cells
 
-`measureFormats` supports `number`, `percent` (raw fraction, 0–1), `percentValue` (raw percentage, 0–100), and `duration` (raw seconds).
-**Fixed limits use displayed percentage points for both percentage formats:** enter `15` for 15%, even when the raw value is `0.15`. Duration limits are in seconds; number limits use the raw numeric units.
+`measureFormats` supports `number`, `percent` (raw fraction, 0.25 → 25%), and `duration` (raw seconds). A source value already stored as 0 to 100 becomes a calculated field (`[RATE] / 100`) that divides it by 100, with format percent.
+**Fixed limits for percent use displayed percentage points:** enter `15` for 15%, even when the raw value is `0.15`. Duration limits are in seconds; number limits use the raw numeric units.
 
 For field-value ratio cells, set `cellDisplay` to `{ "mode": "ratio", "numerator": "<qualified measure>", "denominator": "<qualified measure>", "format": "percent" }`; include both measures in the query. The same percentage-point rule applies. To switch back to ordinary measure values, explicitly replace `cellDisplay` with `{ "mode": "measure" }` so a saved ratio is cleared.
 
 When editing, preserve unrelated display options and other metrics' settings. Verify the query's values and units before choosing limits; successful query validation alone does not validate color targets.
+
+## Shares, rates, and value formats
+
+### Calculated from totals: the formula decides
+
+A calculated field normally runs **per record**, before aggregation, and a numeric one is selected as `<name>Sum` / `Avg` / `Min` / `Max` / `CountDistinct`. A formula that calls `SUM`, `AVG`, `MIN`, `MAX`, `COUNT()`, or `COUNT_DISTINCT` is instead **computed from totals**: once per widget row (per agent, per day, or the whole team) from that row's totals. Use it for every share, rate, and average of totals:
+
+- Occupancy: `(SUM([LOGIN TIME]) - SUM([NOT READY TIME]) - SUM([WAIT TIME])) / (SUM([LOGIN TIME]) - SUM([NOT READY TIME]))`
+- Not Ready share: `SUM([NOT READY TIME]) / SUM([LOGIN TIME])`
+- Average handle time: `SUM([HANDLE TIME]) / COUNT()`
+
+Rules: every field sits inside a total (a per-record expression inside one is fine: `SUM([LOGIN TIME] - [NOT READY TIME])`); no total inside another; `COUNT()` takes no argument; `type` is `number`. Select it as `ds_SOURCE.<name>`, **no suffix**. It works as a value in every chart, as a value filter, and as a sort key; it can never be a dimension, a filter row, a raw-table column, or a pie/doughnut value.
+
+Never compute a share per record (`[a] / [b]`) and then sum or average it: that is not the share of the totals, and team rows come out wrong.
+
+Names: a field's name must not equal a value the source already offers (`count`, a rate, or another field's `<name>Sum`/`<name>Avg`); the save is refused. Changing a saved field's formula between per record and from totals renames its measures, so widgets still selecting the old name return an error that says which one to select: update those widgets in the same change.
+
+### Format lives on the field
+
+Give the field a `format` and every widget reads it right with no per-widget setup: `percent` (raw fraction, 0.25 → 25%), `duration` (raw seconds → h:mm:ss), or `number`. Percent always means a fraction: divide a 0 to 100 source value by 100 in the formula. A per-record field's `Sum`/`Avg`/`Min`/`Max` measures keep its format; `CountDistinct` is a plain number. Stat cards, stats-tables, pivots, chart tooltips, and PDF exports all use it.
+
+`calc-field set` sends the parsed formula tree as `expression` (the server does not parse `formula` text; `formula` is the display copy). Field refs are `Identifier` nodes named by the exact schema key, spaces included; a total is a `CallExpression`:
+
+```bash
+cat > share.json <<'EOF'
+{
+  "name": "notReadyShare", "label": "Not Ready Share", "type": "number", "format": "percent",
+  "formula": "SUM([NOT READY TIME]) / SUM([LOGIN TIME])",
+  "expression": {
+    "type": "BinaryExpression", "operator": "/",
+    "left": { "type": "CallExpression", "callee": { "type": "Identifier", "name": "SUM" },
+      "arguments": [{ "type": "Identifier", "name": "NOT READY TIME" }] },
+    "right": { "type": "CallExpression", "callee": { "type": "Identifier", "name": "SUM" },
+      "arguments": [{ "type": "Identifier", "name": "LOGIN TIME" }] }
+  }
+}
+EOF
+quickflo dashboards sources calc-field set <src> -f share.json
+quickflo dashboards query -s <src> -m notReadyShare -d "AGENT NAME"   # per agent
+quickflo dashboards query -s <src> -m notReadyShare                   # whole team: the same formula over all records
+```
+
+Copy an existing field's tree from `sources fields <src> -j` when in doubt about node shapes.
+
+### Per-widget formats
+
+A summary `stats-table` (not `currentSnapshot`) can override formats in `displayConfig.statsTableConfig.measureFormats`, and a metric-row pivot in `pivotConfig.measureFormats` (see above): selected measure → `number`, `percent`, or `duration`, fully qualified or by short key. A measure without an entry uses its field's `format`, so set an entry only to override it, `number` included.
+
+```json
+{ "displayConfig": { "statsTableConfig": { "measureFormats": { "ds_SOURCE.LOGIN TIMESum": "duration" } } } }
+```
+
+Removing a measure from the query removes its format override, so edit both together.
 
 ## The verify → check → push loop (do not skip)
 

@@ -1887,7 +1887,7 @@ const environments = new Command()
 
 // ─── Triggers ────────────────────────────────────────────────────────────────
 
-const triggerTypeType = new EnumType(['webhook', 'schedule', 'event', 'form']);
+const triggerTypeType = new EnumType(['webhook', 'schedule', 'event', 'form', 'mcp']);
 
 const triggersList = new Command()
   .description('List triggers. Org-wide by default; --workflow scopes to one workflow.')
@@ -1936,14 +1936,17 @@ const triggersGet = new Command()
   });
 
 const triggersCreate = new Command()
-  .description('Create a trigger on a workflow (the one verb that needs --workflow).')
+  .description(
+    'Create a trigger on a workflow (--workflow), or an MCP server (--type mcp, no --workflow).',
+  )
   .type('by', byType)
   .type('triggerType', triggerTypeType)
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
-  .option('-w, --workflow <ref:string>', 'Target workflow (UUID, SUID, or name)', {
-    required: true,
-  })
+  .option(
+    '-w, --workflow <ref:string>',
+    'Target workflow (UUID, SUID, or name). Required unless the type is mcp.',
+  )
   .option('--by <kind:by>', 'Force workflow lookup mode')
   .option('--type <kind:triggerType>', 'Trigger type (required unless --from-file)')
   .option('--name <text:string>', 'Trigger name')
@@ -2052,7 +2055,7 @@ const triggersDisable = new Command()
 
 const triggersRotateSecret = new Command()
   .description(
-    "Rotate a webhook trigger's secret by UUID or name. The new secret is printed once.",
+    "Rotate a webhook trigger's secret or an MCP server's token, by UUID or name. The new secret is printed once.",
   )
   .type('by', byType)
   .arguments('<ref:string>')
@@ -2071,14 +2074,19 @@ const triggersRotateSecret = new Command()
   });
 
 const triggersDuplicate = new Command()
-  .description('Duplicate a trigger (by UUID or name) to another workflow.')
+  .description(
+    'Duplicate a trigger (by UUID or name) to another workflow. An MCP server is copied as a server, without --to.',
+  )
   .type('by', byType)
   .arguments('<ref:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
   .option('-w, --workflow <ref:string>', 'Scope name lookup to one workflow (disambiguator)')
   .option('--by <kind:by>', 'Force workflow lookup mode (only with --workflow)')
-  .option('--to <workflow:string>', 'Target workflow ref', { required: true })
+  .option(
+    '--to <workflow:string>',
+    'Target workflow ref. Required unless the trigger is an MCP server.',
+  )
   .option('--name <text:string>', 'Name for the duplicated trigger')
   .action(async (opts, ref) => {
     await runTriggersDuplicate({
@@ -2094,7 +2102,7 @@ const triggersDuplicate = new Command()
 
 const triggersPull = new Command()
   .description(
-    'Download triggers to a local directory. Each file links its workflow by name (round-trips with `triggers push`).',
+    'Download triggers to a local directory. Each file links its workflow by name, and an MCP server its tools by name (round-trips with `triggers push`).',
   )
   .type('by', byType)
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
@@ -2148,7 +2156,7 @@ const triggersPull = new Command()
 
 const triggersPush = new Command()
   .description(
-    'Bulk upsert triggers from a directory, associating each with its workflow by name. Push workflows first.',
+    'Bulk upsert triggers from a directory, associating each with its workflow by name (an MCP server: its tools by name). Push workflows first.',
   )
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
@@ -2550,7 +2558,7 @@ const dashboardsQuery = orgOpt(new Command())
   .option('-d, --dimension <field:string>', 'Dimension field. Repeatable.', { collect: true })
   .option(
     '--filter <expr:string>',
-    'Filter field:op[:value] (eq,ne,contains,gt,gte,lt,lte,set,notset). Repeatable.',
+    'Filter field:op[:value] (eq,ne,contains,ncontains,gt,gte,lt,lte,set,notset,hasvalue). Repeatable.',
     {
       collect: true,
     },
@@ -2723,7 +2731,7 @@ const calcFieldSet = orgOpt(new Command())
   .arguments('<ref:string>')
   .option(
     '-f, --file <path:file>',
-    'Field JSON: {name, label, type, expression, formula?, measure?}',
+    'Field JSON: {name, label, type, expression, formula?, measure?, format?}. A formula using SUM/AVG/MIN/MAX/COUNT computes from totals.',
     {
       required: true,
     },

@@ -87,6 +87,7 @@ const FILTER_OPS: Record<string, string> = {
   lte: 'lte',
   set: 'set',
   notset: 'notSet',
+  hasvalue: 'hasValue',
 };
 
 function buildQueryFromFlags(
@@ -110,7 +111,7 @@ function buildQueryFromFlags(
 
   if (opts.filter && opts.filter.length) {
     query['filters'] = opts.filter.map((expr) => {
-      // field:op:value (value optional for set/notset)
+      // field:op:value (value optional for set/notset/hasvalue)
       const firstColon = expr.indexOf(':');
       if (firstColon === -1) {
         throw new UserError(`Bad --filter "${expr}". Use field:op[:value].`);
