@@ -105,7 +105,7 @@ The path `*` is the any-field search (the UI's `*:somesearch`) → server `$cont
 ```bash
 quickflo connections   list|get|create|update|pull|push|delete|test|types
 quickflo environments  list|get|create|update|pull|push|delete | set <env> <k> <v> | unset <env> <k> | vars <env>
-quickflo triggers      list|get|create|update|delete|enable|disable|pull|push|rotate-secret|duplicate   # list --workflow scopes to one wf
+quickflo triggers      list|get|create|update|delete|enable|disable|pull|push|rotate-secret|duplicate|insight-inputs|insight-proposals|insight-review|insight-confirm|insight-activity|insight-context-status|insight-settings|insight-automations|insight-pause-automations|insight-resume-automations   # --workflow or --widget scopes list
 quickflo data-stores   tables … | list <table> [query…] | get <table> <key> [--meta] | set <table> <key> [value] | delete <table> <key> | import <table> | export <table> [query…]
 quickflo dashboards    list|get|create|update|delete|check|pull|push|export|import|query|meta | sources list|get|create|update|delete|refresh|sync|distinct|fields|calc-field|window-dim
 quickflo packages      list|list-versions|install|uninstall|upgrade|download|publish|init|settings   # upgrade is plan/apply (preview, then --apply)
@@ -124,6 +124,26 @@ writing either.
 When **authoring or modifying a package**, publishing settings pages, or configuring an installed package, read **[building-packages.md](building-packages.md)** (also `quickflo://building-packages`). It covers publisher descriptors, labels/help text/control selection/requiredness/defaults for every setting, and installed settings revisions and validation. Reuse published declarations when republishing; ordinary data-store writes do not enforce the package-settings contract.
 
 `packages settings` exposes `published` (publisher version declarations), `describe` (installed sources), `records`, `options`, `save`, and `delete`. Use each command's `--help` for arguments. Installed operations take the **install id** and **source id**, not the package id or resolved table name.
+
+### Insight responses
+
+Read `triggers insight-settings <widget-uuid> -j` before proposing faster evaluation. See the Agent Insights section in the dashboard guide for gated schedules, verified investigations, once until resolved and workflow-owned restoration. Never enable responses, authorize context or confirm a proposal on behalf of the AI.
+
+
+Configure responses separately from the report's authored analysis. An Insight trigger connects an Agent Insights widget to a target workflow with a stable named detection, criteria, subject type and input policies. Use `triggers insight-inputs <workflow-ref> -j` to discover the target's input paths and `triggers list --widget <widget-uuid> -j` to discover its configured responses (or `triggers list --where type:eq:insight -j` for the organization). See the Agent Insights section of [building-dashboards.md](building-dashboards.md) for a complete widget and trigger example.
+
+Confirm and Automatic are available. Newly created and file-pushed Insight triggers are disabled, without imported authorization. Automatic config edits always save disabled and require separate activation; `triggers update --from-file --enabled true` cannot activate an automatic response. Omit `cooldownMinutes` for Every evaluation or set a positive minute duration (per stable subject). Automatic policies require bounded suggested inputs and no human-only input or approval-required workflow. A human dashboard and workflow administrator must review and authorize activation in the dashboard UI or via `triggers enable <ref> --yes` with an authorized signed-in user JWT; ordinary personal access tokens cannot authorize automatic execution. A terminal asks for human approval. Never grant automatic authority solely on model judgment. `triggers disable <ref>` pauses the individual response; the widget can keep publishing reports. Keep business changes inside the workflow and use rolling windows (for example `last 30 minutes`) in the analysis configuration and query verification.
+
+Read the published response proposals and handoff history without triggering a workflow:
+
+```bash
+quickflo triggers insight-proposals <widget-uuid> -j
+quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> -j
+quickflo triggers insight-activity <widget-uuid> -j
+quickflo triggers insight-context-status <widget-uuid> -j
+```
+
+The current report supplies exact report and proposal UUIDs. Review returns the subject, rationale, live input schema, visible fixed values, suggested values and expiry. Present these and any missing operator values to the human. The human confirms using `quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --input-file approved.json` (or `--input` / `--input-stdin`). The terminal requires an affirmative answer. Non-interactive confirmation requires `--yes` and is only for a previously reviewed and explicitly human-approved proposal and input set. **Never use an agent's own judgment as approval, send a confirmation automatically, or substitute a direct workflow run for confirmation.** Do not retry an expired or superseded proposal with different IDs. Read activity and refresh the current report. Context workflow selections can be authored in the widget config, and authorization is a separate human-only UI action. Automatic proposals are scheduler-owned and cannot be manually confirmed. Inspect the widget-level automation control with `quickflo triggers insight-automations <widget-uuid> -j`. `insight-pause-automations` and `insight-resume-automations` require explicit human approval (`--yes` for a non-interactive call) and a signed-in administrator session; the server verifies the token kind. Pause permits already-running workflows to finish, and scheduled analysis and confirmations continue. Resume does not reset cooldowns, enable disabled responses or replay missed decisions.
 
 ### data-stores — querying, paginating, and exporting entries
 

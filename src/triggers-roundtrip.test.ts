@@ -236,3 +236,45 @@ Deno.test('push: an MCP server payload carries no workflow, id or token', () => 
     config: { mcp: { authType: 'token', tools: [] } },
   });
 });
+
+Deno.test('Insight pull and push preserve authored policies but never grant activation', () => {
+  const insight = {
+    dashboardId: 'aaaaaaaa-0000-4000-8000-000000000001',
+    widgetId: 'aaaaaaaa-0000-4000-8000-000000000002',
+    label: 'Request backup',
+    detectionKey: 'staffing_gap',
+    criteria: 'Queue has a staffing shortfall',
+    subjectType: 'queue',
+    mode: 'confirm',
+    inputs: [{ path: ['queueId'], source: 'user', choices: ['sales'] }],
+    includeContext: true,
+    authorization: {
+      actorId: 'user',
+      authorizedAt: '2026-12-01T00:00:00.000Z',
+      fingerprint: 'receipt',
+    },
+  };
+  const trigger: RemoteTrigger = {
+    id: 'trigger',
+    name: 'request-backup',
+    type: 'insight',
+    enabled: true,
+    config: { insight },
+  };
+  const { shape } = buildFileShape(trigger, 'Request Backup');
+  const { authorization: _receipt, ...authored } = insight;
+  assertEquals(shape['config'], { insight: authored });
+  assertEquals(shape['enabled'], false);
+  assertEquals(shape['workflow'], 'Request Backup');
+  assertEquals(trigger.config, { insight });
+  const payload = buildPayload({
+    ...shape,
+    type: 'insight',
+    name: 'request-backup',
+    enabled: true,
+    config: { insight },
+  });
+  assertEquals(payload['enabled'], false);
+  assertEquals(payload['config'], { insight: authored });
+  assertEquals('workflow' in payload, false);
+});

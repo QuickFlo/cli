@@ -271,3 +271,12 @@ current page and retains authentication. An existing signed form session is
 also retained in tab-scoped browser storage when returning to that same form.
 Its server-enforced expiry and trigger scope are unchanged; tokens are not
 shared across different forms. Explicit sign-out clears the saved session.
+
+## Respond to Agent Insights
+
+Start with a runnable workflow in the dashboard’s organization. Give scalar inputs short titles, units, numeric bounds and finite choices. Use a saved trigger to narrow these options, keep protected inputs fixed and reserve `initial.insight` for platform-supplied evidence. See the dashboard guide for setup, review and activation.
+
+- Read `{{initial.insight.observation.subject.id}}` only if verified context is enabled. Recheck the current scope, staffing and campaign limits before acting. Use the execution ID for idempotent retries and keep restoration independent of the next report.
+- For a group, resolve `{{initial.insight.observation.selection.selectionId}}` only under the current organization, operator, source, subject, version and expiry. Stop on any mismatch. Keep individual members inside the selecting workflow.
+- Return `outcome` as `applied` or `no_change` with a short plain-text `summary`. A successful execution alone cannot demonstrate business impact. Compare later measurements separately.
+- An automatic response must run without approval. For verified recovery, bind an authorized context workflow with `observedAt` and scalar `facts` for subjectType, subjectId, detectionKey, coverage and status. Return unknown on missing or incomplete measurements. Only fresh complete clear can rearm the same subject.

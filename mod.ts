@@ -53,6 +53,17 @@ import { runEnvironmentsDelete } from './src/environments-delete.ts';
 import { runEnvironmentsCreate } from './src/environments-create.ts';
 import { runEnvironmentsUpdate } from './src/environments-update.ts';
 import { runTriggersList } from './src/triggers-list.ts';
+import { runInsightInputs } from './src/trigger-insight.ts';
+import {
+  runInsightActivity,
+  runInsightAutomationPause,
+  runInsightAutomations,
+  runInsightConfirm,
+  runInsightContextStatus,
+  runInsightProposals,
+  runInsightReview,
+  runInsightSettings,
+} from './src/insight-actions.ts';
 import { runTriggersPull } from './src/triggers-pull.ts';
 import { runTriggersPush } from './src/triggers-push.ts';
 import { runTriggersGet } from './src/triggers-get.ts';
@@ -1887,7 +1898,7 @@ const environments = new Command()
 
 // ─── Triggers ────────────────────────────────────────────────────────────────
 
-const triggerTypeType = new EnumType(['webhook', 'schedule', 'event', 'form', 'mcp']);
+const triggerTypeType = new EnumType(['webhook', 'schedule', 'event', 'form', 'mcp', 'insight']);
 
 const triggersList = new Command()
   .description('List triggers. Org-wide by default; --workflow scopes to one workflow.')
@@ -1895,6 +1906,7 @@ const triggersList = new Command()
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
   .option('-w, --workflow <ref:string>', 'Scope to one workflow (UUID, SUID, or name)')
+  .option('--widget <id:string>', 'List Insight responses for this Agent Insights widget UUID')
   .option('--by <kind:by>', 'Force workflow lookup mode (only with --workflow)')
   .option('--where <expr:string>', 'Filter expression <field>:<op>:<value>. Repeatable.', {
     collect: true,
@@ -1907,6 +1919,7 @@ const triggersList = new Command()
   .action(async (opts) => {
     await runTriggersList({
       workflow: opts.workflow,
+      widget: opts.widget,
       by: opts.by,
       apiUrl: opts.apiUrl || Deno.env.get('QF_API_URL') || undefined,
       orgId: opts.org,
@@ -1916,6 +1929,136 @@ const triggersList = new Command()
       json: opts.json,
     });
   });
+
+const triggersInsightInputs = new Command()
+  .description(
+    'Discover workflow input paths and supported policies for an Insight response (JSON).',
+  )
+  .type('by', byType)
+  .arguments('<workflow:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('--by <kind:by>', 'Force workflow lookup mode')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, workflow) => {
+    await runInsightInputs({ workflow, by: opts.by, apiUrl: opts.apiUrl, orgId: opts.org });
+  });
+
+const insightProposals = new Command()
+  .description('Read proposals under the current Agent Insights report. Never starts a workflow.')
+  .arguments('<widget:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId) =>
+    await runInsightProposals({ widgetId, orgId: opts.org, apiUrl: opts.apiUrl })
+  );
+
+const insightReview = new Command()
+  .description(
+    'Read the subject, proposal, live input policy, fixed values and expiration for human review (no execution).',
+  )
+  .arguments('<widget:string> <report:string> <proposal:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId, reportId, proposalId) =>
+    await runInsightReview({ widgetId, reportId, proposalId, orgId: opts.org, apiUrl: opts.apiUrl })
+  );
+
+const insightConfirm = new Command()
+  .description(
+    'Confirm one reviewed Insight proposal and queue its workflow. Requires intentional human approval; never use AI approval.',
+  )
+  .arguments('<widget:string> <report:string> <proposal:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option(
+    '--input <json:string>',
+    'JSON object of approved input overrides and required human values',
+  )
+  .option('--input-file <path:file>', 'Read approved inputs from a JSON file')
+  .option('--input-stdin', 'Read approved inputs from stdin (requires explicit --yes)')
+  .option('--yes', 'Explicitly record human approval of the reviewed proposal and inputs')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId, reportId, proposalId) =>
+    await runInsightConfirm({
+      widgetId,
+      reportId,
+      proposalId,
+      orgId: opts.org,
+      apiUrl: opts.apiUrl,
+      input: opts.input,
+      inputFile: opts.inputFile,
+      inputStdin: opts.inputStdin,
+      yes: opts.yes,
+    })
+  );
+
+const insightActivity = new Command()
+  .description('Read recent Insight response decisions and permitted execution IDs for a widget.')
+  .arguments('<widget:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId) =>
+    await runInsightActivity({ widgetId, orgId: opts.org, apiUrl: opts.apiUrl })
+  );
+
+const insightContextStatus = new Command()
+  .description(
+    'Read the scheduled context-workflow authorization status (dashboard admin). Authorization changes require the UI.',
+  )
+  .arguments('<widget:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId) =>
+    await runInsightContextStatus({ widgetId, orgId: opts.org, apiUrl: opts.apiUrl })
+  );
+
+const insightSettings = new Command()
+  .description('Read report pricing and operational schedule availability for this widget.')
+  .arguments('<widget:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId) =>
+    await runInsightSettings({ widgetId, orgId: opts.org, apiUrl: opts.apiUrl })
+  );
+
+const insightAutomations = new Command()
+  .description('Read the widget-level automatic response pause status and audit actor/time.')
+  .arguments('<widget:string>')
+  .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+  .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option('-j, --json', 'Emit JSON', { default: true })
+  .action(async (opts, widgetId) =>
+    await runInsightAutomations({ widgetId, orgId: opts.org, apiUrl: opts.apiUrl })
+  );
+
+function insightAutomationPauseCommand(paused: boolean) {
+  return new Command()
+    .description(
+      paused
+        ? 'Pause all automatic responses on one widget; scheduled analysis and confirmations continue. Signed-in administrator required.'
+        : 'Resume automatic responses on one widget without replaying missed decisions or re-enabling individually disabled triggers. Signed-in administrator required.',
+    )
+    .arguments('<widget:string>')
+    .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
+    .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+    .option('--yes', 'Explicit approval of the widget-level operation')
+    .option('-j, --json', 'Emit JSON', { default: true })
+    .action(async (opts, widgetId) =>
+      await runInsightAutomationPause({
+        widgetId,
+        paused,
+        yes: opts.yes,
+        orgId: opts.org,
+        apiUrl: opts.apiUrl,
+      })
+    );
+}
 
 const triggersGet = new Command()
   .description('Get one trigger by UUID or name (includes computed URLs).')
@@ -2018,16 +2161,20 @@ const triggersDelete = new Command()
   });
 
 const triggersEnable = new Command()
-  .description('Enable a trigger by UUID or name (resumes schedule triggers).')
+  .description(
+    'Enable a trigger by UUID or name. Automatic Insight activation requires human approval and a signed-in administrator session.',
+  )
   .type('by', byType)
   .arguments('<ref:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
   .option('-w, --workflow <ref:string>', 'Scope name lookup to one workflow (disambiguator)')
   .option('--by <kind:by>', 'Force workflow lookup mode (only with --workflow)')
+  .option('--yes', 'Explicit human approval for an automatic Insight response')
   .action(async (opts, ref) => {
     await runTriggersEnable({
       ref,
+      yes: opts.yes,
       workflow: opts.workflow,
       by: opts.by,
       apiUrl: opts.apiUrl || Deno.env.get('QF_API_URL') || undefined,
@@ -2176,8 +2323,18 @@ const triggersPush = new Command()
   });
 
 const triggers = new Command()
-  .description('Manage workflow triggers (webhooks, schedules, forms, events).')
+  .description('Manage workflow triggers (webhooks, schedules, forms, events, MCP, Insight).')
   .command('list', triggersList)
+  .command('insight-inputs', triggersInsightInputs)
+  .command('insight-proposals', insightProposals)
+  .command('insight-review', insightReview)
+  .command('insight-confirm', insightConfirm)
+  .command('insight-activity', insightActivity)
+  .command('insight-context-status', insightContextStatus)
+  .command('insight-settings', insightSettings)
+  .command('insight-automations', insightAutomations)
+  .command('insight-pause-automations', insightAutomationPauseCommand(true))
+  .command('insight-resume-automations', insightAutomationPauseCommand(false))
   .command('pull', triggersPull)
   .command('push', triggersPush)
   .command('get', triggersGet)
@@ -2565,7 +2722,7 @@ const dashboardsQuery = orgOpt(new Command())
   )
   .option('--time-dimension <field:string>', 'Time dimension field')
   .option('--granularity <g:string>', 'Time granularity (15min,30min,hour,day,week,month,year)')
-  .option('--date-range <range:string>', 'Date range (e.g. "last 7 days")')
+  .option('--date-range <range:string>', 'Date range (e.g. "last 7 days", "last 30 minutes")')
   .option('--order <spec:string>', 'Order field[:asc|desc], comma-separated')
   .option('--limit <n:number>', 'Row limit')
   .option('--timezone <tz:string>', 'IANA timezone')

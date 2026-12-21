@@ -18,9 +18,11 @@ import {
   type DashboardWithWidgets,
   fetchDashboard,
   fetchDataSources,
+  isAgentInsightsWidget,
   resolveDashboardRef,
 } from './dashboards-refs.ts';
 import { info } from './log.ts';
+import { collectSourceIds } from './dashboards-get.ts';
 import { openSession } from './session.ts';
 
 function sourceAlias(id: string): string {
@@ -102,15 +104,7 @@ export function buildExportPayload(
   const sourcesById = new Map(allSources.map((s) => [s.id, s]));
 
   // 1. Unique data-source ids referenced by widgets (incl. join sources).
-  const idSet = new Set<string>();
-  for (const w of widgets) {
-    idSet.add(w.dataSourceId);
-    const joins = w.queryConfig?.['joins'] as Array<{ source?: string }> | undefined;
-    for (const j of joins ?? []) {
-      if (j.source) idSet.add(j.source);
-    }
-  }
-  const dataSourceIds = [...idSet];
+  const dataSourceIds = collectSourceIds(dash);
 
   // 2. Alias maps.
   const idToExportId = new Map<string, string>();
@@ -274,6 +268,7 @@ export function buildExportPayload(
       name: dash.name,
       description: dash.description,
       timezone: dash.timezone,
+      defaultDateRange: dash.defaultDateRange,
       layout: (dash.layout ?? []).map((item) => ({
         ...item,
         widgetId: widgetIdToExportId.get(item.widgetId) ?? item.widgetId,
@@ -329,9 +324,15 @@ export function buildExportPayload(
       exportWidgetId: widgetIdToExportId.get(w.id) ?? w.id,
       title: w.title,
       chartType: w.chartType,
-      dataSourceExportId: idToExportId.get(w.dataSourceId) ?? w.dataSourceId,
-      queryConfig: rewriteQueryConfig(w.queryConfig),
-      displayConfig: rewriteDisplayConfig(w.displayConfig),
+      ...(isAgentInsightsWidget(w) ? {} : {
+        dataSourceExportId: w.dataSourceId
+          ? (idToExportId.get(w.dataSourceId) ?? w.dataSourceId)
+          : undefined,
+        queryConfig: rewriteQueryConfig(w.queryConfig),
+      }),
+      displayConfig: isAgentInsightsWidget(w)
+        ? w.displayConfig
+        : rewriteDisplayConfig(w.displayConfig),
     })),
   };
 }

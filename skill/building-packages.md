@@ -168,3 +168,7 @@ Creation uses `revision: null` and requires `allowCreate`. A missing singleton i
 For a permitted collection deletion, create a file with only `key`, `packageVersionId`, and the non-null `revision` just read, then use `settings delete <install-id> <source-id> --file delete.json --dry-run -j` followed by `--yes -j` when authorized. Singleton deletion is forbidden. Dry runs print the proposed request; they do not prove contract validity or permission.
 
 Definitions are pinned to the installed package version; values live in the installer's data store. Publishing a new version alone does not change an installed schema or migrate existing values. Preserve customer values during routine settings edits; schema evolution and any explicit reseeding/repair are separate decisions.
+
+## Package an Insight response
+
+Include its dashboard, target workflow and every selected context, investigation and recovery workflow in the same package. Keep the original widget identity across upgrades. Review any missing mappings before installing. Installed responses start disabled, and authorization belongs to the destination organization. A human reviews the source, permissions, limits and workflow before activating each response. A copied widget does not inherit faster schedule enrollment.

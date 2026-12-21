@@ -59,6 +59,7 @@ export interface Dashboard {
   filterConfig?: DashboardFilterConfig[] | null;
   filterDefaults?: Record<string, string[]> | null;
   timezone?: string | null;
+  defaultDateRange?: string | [string, string] | null;
   createdAt?: string;
   updatedAt?: string;
   [key: string]: unknown;
@@ -70,7 +71,7 @@ export interface DashboardWidget {
   dashboardId?: string;
   title: string;
   chartType: string;
-  dataSourceId: string;
+  dataSourceId?: string | null;
   queryConfig: Record<string, unknown>;
   displayConfig?: Record<string, unknown> | null;
   createdAt?: string;

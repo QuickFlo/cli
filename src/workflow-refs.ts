@@ -25,16 +25,20 @@ export async function resolveWorkflowRef(
   client: ApiClient,
   ref: string,
   by?: Lookup,
+  requireUnique = false,
 ): Promise<WorkflowRef> {
   const lookup = by ?? detectLookup(ref);
   const params = new URLSearchParams();
   params.set('where[organizationId][$eq]', client.orgId);
   params.set(`where[${lookup}][$eq]`, ref);
-  params.set('options[limit]', '1');
+  params.set('options[limit]', requireUnique ? '2' : '1');
   const res = await apiFetch<WorkflowListResponse>(
     client,
     `/workflows?${params.toString()}`,
   );
+  if (requireUnique && (res.data?.length ?? 0) > 1) {
+    throw new Error(`Workflow reference "${ref}" is ambiguous. Pass the workflow UUID.`);
+  }
   const match = res.data?.[0];
   if (!match) {
     throw new Error(`No workflow found where ${lookup}="${ref}".`);

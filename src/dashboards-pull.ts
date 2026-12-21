@@ -19,6 +19,7 @@ import {
   type DashboardDataSource,
   type DashboardWithWidgets,
   fetchDataSources,
+  isAgentInsightsWidget,
 } from './dashboards-refs.ts';
 import { collectSourceIds } from './dashboards-get.ts';
 import { info } from './log.ts';
@@ -31,7 +32,13 @@ const DASHBOARD_DROP = [
   'packageInstallId',
   'widgets',
 ];
-const WIDGET_DROP = ['organizationId', 'dashboardId', 'createdAt', 'updatedAt'];
+const WIDGET_DROP = [
+  'organizationId',
+  'dashboardId',
+  'createdAt',
+  'updatedAt',
+  'packageSourceWidgetId',
+];
 const SOURCE_DROP = ['organizationId', 'createdAt', 'updatedAt', 'packageInstallId'];
 
 function omit(obj: Record<string, unknown>, keys: string[]): Record<string, unknown> {
@@ -72,9 +79,18 @@ export function buildFileShape(
   dash: DashboardWithWidgets,
   sourcesById: Map<string, DashboardDataSource>,
 ): Record<string, unknown> {
-  const widgets = (dash.widgets ?? []).map((w) =>
-    omit(w as unknown as Record<string, unknown>, WIDGET_DROP)
-  );
+  const widgets = (dash.widgets ?? []).map((w) => {
+    const widget = omit(w as unknown as Record<string, unknown>, WIDGET_DROP);
+    if (
+      isAgentInsightsWidget(widget) && widget['metadata'] &&
+      typeof widget['metadata'] === 'object' && !Array.isArray(widget['metadata'])
+    ) {
+      const metadata = { ...widget['metadata'] as Record<string, unknown> };
+      delete metadata['insightContextAuthorization'];
+      widget['metadata'] = metadata;
+    }
+    return widget;
+  });
   const referenced = collectSourceIds(dash)
     .map((id) => sourcesById.get(id))
     .filter((d): d is DashboardDataSource => !!d)

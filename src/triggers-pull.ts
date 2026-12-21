@@ -28,6 +28,7 @@ import {
   type WorkflowNameRef,
 } from './trigger-mcp-refs.ts';
 import { openSession } from './session.ts';
+import { stripInsightAuthorization } from './trigger-insight.ts';
 
 /**
  * Loose shape: the CLI only types the handful of fields it reads for
@@ -152,6 +153,10 @@ export function buildFileShape(
   // Name-based association: the file points at the workflow by name, not UUID.
   if (workflowName !== undefined) out['workflow'] = workflowName;
   let config = sanitizeConfig(trigger.config);
+  if (trigger.type === 'insight') {
+    out['enabled'] = false;
+    if (config) config = stripInsightAuthorization(config);
+  }
   // Form triggers: rewrite nested workflow + connection id refs to names so
   // they round-trip across orgs.
   const { config: rewritten, warnings } = formRefsToNames(config, {

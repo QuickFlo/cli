@@ -39,6 +39,7 @@ export interface DashboardFile {
   name: string;
   description?: string | null;
   timezone?: string | null;
+  defaultDateRange?: string | [string, string] | null;
   isDefault?: boolean;
   filterConfig?: unknown[] | null;
   filterDefaults?: Record<string, string[]> | null;
@@ -96,6 +97,7 @@ export function dashboardMetaBody(
     filterConfig: file.filterConfig ?? null,
     filterDefaults: file.filterDefaults ?? null,
   };
+  if (file.defaultDateRange !== undefined) body['defaultDateRange'] = file.defaultDateRange;
   if (file.isDefault !== undefined && file.isDefault !== (current.isDefault ?? false)) {
     body['isDefault'] = file.isDefault;
   }
@@ -250,6 +252,40 @@ function remapLayout(
   });
 }
 
+/** Check enrollment before any dashboard, widget or data source mutation. */
+export async function checkOperationalSchedule(
+  client: ApiClient,
+  widget: Record<string, unknown>,
+): Promise<void> {
+  if (!isAgentInsightsWidget(widget)) return;
+  const config = (widget['displayConfig'] as Record<string, unknown> | undefined)?.['insights'] as
+    | Record<string, unknown>
+    | undefined;
+  if (config?.['mode'] !== 'operational') return;
+  const minutes = config['intervalMinutes'];
+  if (
+    (minutes !== 15 && minutes !== 30) || config['dateRange'] !== `last ${minutes} minutes` ||
+    config['cron']
+  ) {
+    throw new UserError(
+      'Choose 15 or 30 operational minutes, a matching rolling dateRange and no cron.',
+    );
+  }
+  const id = widget['id'];
+  if (typeof id !== 'string' || !UUID_RE.test(id)) {
+    throw new UserError('Operational scheduling requires an existing enrolled widget.');
+  }
+  const settings = await apiFetch<{ operationalAvailable?: boolean }>(
+    client,
+    `/dashboards/insights/settings?widgetId=${id}`,
+  );
+  if (!settings.operationalAvailable) {
+    throw new UserError(
+      'Operational scheduling is unavailable for this widget. Keep briefing mode.',
+    );
+  }
+}
+
 async function pushOne(
   client: ApiClient,
   file: DashboardFile,
@@ -258,6 +294,7 @@ async function pushOne(
   opts: { dryRun: boolean; createMissingSources: boolean },
   label: string,
 ): Promise<void> {
+  for (const widget of file.widgets ?? []) await checkOperationalSchedule(client, widget);
   await ensureSources(
     client,
     file,
@@ -295,6 +332,7 @@ async function pushOne(
         name: file.name,
         description: file.description ?? undefined,
         timezone: file.timezone ?? undefined,
+        defaultDateRange: file.defaultDateRange ?? undefined,
         ...(file.isDefault !== undefined ? { isDefault: file.isDefault } : {}),
       }),
     });

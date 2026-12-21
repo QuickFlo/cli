@@ -167,3 +167,37 @@ Deno.test('portable export preserves measure display metadata and rewrites quali
     },
   });
 });
+
+Deno.test('portable export preserves Insight widgets and the rolling date range without a source', () => {
+  const authored = {
+    insights: {
+      goal: 'Review staffing',
+      dateRange: 'last 30 minutes',
+      refresh: 'daily',
+      schemaVersion: 1,
+    },
+  };
+  const payload = buildExportPayload({
+    ...dash,
+    defaultDateRange: 'last 30 minutes',
+    widgets: [{
+      id: 'insight',
+      title: 'Staffing',
+      chartType: 'agent-insights',
+      dataSourceId: null,
+      queryConfig: {},
+      displayConfig: authored,
+    }],
+  }, []);
+  assertEquals(payload['dataSources'], []);
+  assertEquals(payload['widgets'], [{
+    exportWidgetId: 'w-0',
+    title: 'Staffing',
+    chartType: 'agent-insights',
+    displayConfig: authored,
+  }]);
+  assertEquals(
+    (payload['dashboard'] as Record<string, unknown>)['defaultDateRange'],
+    'last 30 minutes',
+  );
+});

@@ -14,6 +14,8 @@ import { apiFetch } from './api.ts';
 import { type Lookup } from './refs.ts';
 import { openSession } from './session.ts';
 import { resolveTriggerRef } from './trigger-refs.ts';
+import { fetchTrigger } from './triggers-get.ts';
+import { prepareInsightUpdate, validateInsightSource } from './trigger-insight.ts';
 
 function parseBool(v: string): boolean {
   if (v === 'true' || v === '1') return true;
@@ -44,11 +46,18 @@ export async function runTriggersUpdate(
   const { client } = await openSession(opts, 'triggers update');
   const resolved = await resolveTriggerRef(client, opts.ref, opts.workflow, opts.by);
 
-  const body: Record<string, unknown> = opts.fromFile
+  let body: Record<string, unknown> = opts.fromFile
     ? (JSON.parse(await Deno.readTextFile(opts.fromFile)) as Record<string, unknown>)
     : {};
   if (opts.name !== undefined) body['name'] = opts.name;
   if (opts.enabled !== undefined) body['enabled'] = parseBool(opts.enabled);
+
+  const existing = await fetchTrigger(client, resolved.id);
+  if (existing.type === 'insight') {
+    if (opts.secret !== undefined) throw new Error('--secret applies only to webhook triggers.');
+    if (body['config'] !== undefined) await validateInsightSource(client, body['config']);
+    body = prepareInsightUpdate(body, existing['config'], opts.enabled !== undefined);
+  }
 
   // --secret sets the shared webhook token. Merge into config.webhook so it
   // composes with --from-file and the backend's partial-config merge preserves

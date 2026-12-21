@@ -22,6 +22,13 @@ import { resolveWorkflowRef } from './workflow-refs.ts';
 import { openSession } from './session.ts';
 import { fetchTrigger } from './triggers-get.ts';
 import { resolveTriggerRef } from './trigger-refs.ts';
+import {
+  checkInsightActivation,
+  insightConfig,
+  isAutomaticInsight,
+  requireInsightHumanApproval,
+  withInsightUserSession,
+} from './trigger-insight.ts';
 
 interface TriggerWithSecret extends Record<string, unknown> {
   id: string;
@@ -36,13 +43,28 @@ async function toggleTrigger(
     by?: Lookup;
     apiUrl?: string;
     orgId?: string;
+    yes?: boolean;
   },
   label: string,
 ): Promise<void> {
-  const { client } = await openSession(args, `triggers ${label}`);
+  const { client, org } = await openSession(args, `triggers ${label}`);
   const resolved = await resolveTriggerRef(client, args.ref, args.workflow, args.by);
   const existing = await fetchTrigger(client, resolved.id);
   const action = args.enable ? 'resume' : 'pause';
+
+  const automatic = existing.type === 'insight' && isAutomaticInsight(existing['config']);
+  if (existing.type === 'insight' && args.enable) {
+    if (automatic) {
+      const config = insightConfig(existing['config']);
+      await requireInsightHumanApproval(
+        `Enable automatic Insight response ${
+          JSON.stringify(config?.['label'] ?? args.ref)
+        } for ${org.name} (${org.id})? Future eligible scheduled evaluations may run the configured workflow. Signed-in user authorization is required.`,
+        args.yes,
+      );
+    }
+    checkInsightActivation(existing['config'], automatic);
+  }
 
   if (existing.type === 'schedule') {
     const workflowId = (existing['workflowId'] as string | undefined) ?? resolved.workflowId;
@@ -57,10 +79,13 @@ async function toggleTrigger(
       { method: 'POST' },
     );
   } else {
-    await apiFetch(client, `/triggers/${resolved.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ enabled: args.enable }),
-    });
+    const toggle = () =>
+      apiFetch(client, `/triggers/${resolved.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: args.enable }),
+      });
+    if (automatic && args.enable) await withInsightUserSession(toggle);
+    else await toggle();
   }
   console.error(
     `${colors.green('✓')} ${args.enable ? 'enabled' : 'disabled'} trigger ${
@@ -75,6 +100,7 @@ export interface TriggersEnableOptions {
   by?: Lookup;
   apiUrl?: string;
   orgId?: string;
+  yes?: boolean;
 }
 
 export function runTriggersEnable(opts: TriggersEnableOptions): Promise<void> {

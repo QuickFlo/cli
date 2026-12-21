@@ -23,8 +23,9 @@ import { apiFetch } from './api.ts';
 import { type Lookup } from './refs.ts';
 import { resolveWorkflowRef } from './workflow-refs.ts';
 import { openSession } from './session.ts';
+import { stripInsightAuthorization, validateInsightSource } from './trigger-insight.ts';
 
-type TriggerType = 'webhook' | 'schedule' | 'event' | 'form' | 'mcp';
+type TriggerType = 'webhook' | 'schedule' | 'event' | 'form' | 'mcp' | 'insight';
 
 const DEFAULT_WEBHOOK_CONFIG = {
   webhook: {
@@ -141,6 +142,13 @@ export async function runTriggersCreate(
     body = buildMinimalPayload(opts.type, opts.name);
   }
 
+  if (body['type'] === 'insight') {
+    if (opts.secret !== undefined) throw new Error('--secret applies only to webhook triggers.');
+    await validateInsightSource(client, body['config']);
+    body['config'] = stripInsightAuthorization(body['config'] as Record<string, unknown>);
+    body['enabled'] = false;
+  }
+
   // --secret sets the shared webhook token, overriding any --from-file value.
   if (opts.secret !== undefined) {
     applyWebhookSecret(body, opts.secret);
@@ -149,7 +157,9 @@ export async function runTriggersCreate(
   // Check the pairing before resolving the workflow, so a missing or extra
   // --workflow is reported as that.
   triggerCreatePath(body['type'], opts.workflow);
-  const wf = opts.workflow ? await resolveWorkflowRef(client, opts.workflow, opts.by) : undefined;
+  const wf = opts.workflow
+    ? await resolveWorkflowRef(client, opts.workflow, opts.by, body['type'] === 'insight')
+    : undefined;
 
   const trigger = await apiFetch<Record<string, unknown>>(
     client,

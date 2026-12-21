@@ -92,6 +92,130 @@ There is no house rule to infer from, so pattern-matching on a name you have see
 
 Widget reconcile on `push` is by `id`: a **UUID** `id` updates that widget in place; any **non-UUID** id (e.g. `"conversion-card"`) creates a new one and wires it into the layout. Widgets removed from the file are deleted. Referenced data sources must already exist.
 
+## Agent Insights and confirmed responses
+
+An Agent Insights widget analyzes the dashboard and publishes findings. It has no data source or query configuration of its own. Add it to the dashboard file's `widgets`, use its file-local `id` in `layout`, then check and push the dashboard normally.
+
+```json
+{
+  "id": "staffing-brief",
+  "title": "Staffing briefing",
+  "chartType": "agent-insights",
+  "displayConfig": {
+    "insights": {
+      "goal": "Identify queues with a staffing shortfall using observed ready agents and waiting contacts. Explain evidence and missing data.",
+      "dateRange": "last 30 minutes",
+      "refresh": "daily",
+      "schemaVersion": 1,
+      "maxFindings": 5
+    }
+  }
+}
+```
+
+For a full-width briefing use `w: 12, h: 9`. The refresh schedule is independent of the analysis window. `dateRange` and dashboard `defaultDateRange` also accept rolling presets like `last 15 minutes` or `last 30 minutes`. Daily and weekly reports are available, with a five-field `cron` and optional IANA `timezone` for custom schedules. Do not assume a short analysis window implies a 15-minute refresh. `dashboards query --date-range "last 30 minutes"` lets you verify the underlying data widget's measures. `dashboards check` validates data widgets, and the server validates the Insight configuration on save.
+
+A response is its own Insight workflow trigger. Keep the widget goal concerned with analysis and put the response policy on the trigger. The same named detection can have several responses. Start with Confirm mode and require the operator to review suggested inputs. Automatic mode is available after explicit human authorization of a bounded policy.
+
+```bash
+quickflo dashboards get 'Staffing Operations' | jq '{dashboardId: .id, insights: [.widgets[] | select(.chartType == "agent-insights") | {id, title}]}'
+quickflo triggers insight-inputs 'Request backup' -j
+quickflo triggers list --widget <widget-uuid> -j
+```
+
+Use real dashboard and widget UUIDs from the first command. The second command returns available workflow input paths and policies. Use those paths exactly (each path is an array of literal segments). Here is an example `request-backup.json` for a workflow with a `queueId` input and bounded `agents` input:
+
+```json
+{
+  "type": "insight",
+  "name": "request-backup",
+  "config": {
+    "insight": {
+      "dashboardId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "widgetId": "aaaaaaaa-0000-4000-8000-000000000002",
+      "label": "Request backup",
+      "detectionKey": "staffing_gap",
+      "criteria": "Waiting contacts exceed available agents for a queue, with enough evidence to assess the shortfall.",
+      "subjectType": "queue",
+      "mode": "confirm",
+      "inputs": [
+        {"path": ["queueId"], "source": "user", "choices": ["sales", "support"]},
+        {"path": ["agents"], "source": "suggested", "minimum": 1, "maximum": 3}
+      ],
+      "includeContext": false
+    }
+  }
+}
+```
+
+A fixed value uses `{"path":["field"],"source":"fixed","value":true}`. User and suggested values must respect the workflow's own restrictions. Omitting a field makes it unavailable. Pick a stable `detectionKey` and `subjectType` (lowercase letters, digits and underscores), describe the observable condition in `criteria`, and use a recognizable button label. The workflow owns operational business logic and must validate its inputs. Enable only after reviewing the source, target and policy with dashboard and workflow administrator access.
+
+```bash
+quickflo triggers create -w 'Request backup' --type insight --from-file request-backup.json
+quickflo triggers list --where type:eq:insight -j
+quickflo triggers get request-backup
+# After explicit authorization to enable the reviewed response:
+quickflo triggers enable request-backup
+# To pause a response separately from report generation:
+quickflo triggers disable request-backup
+```
+
+The widget's Automations view shows configured responses. Inspect the current configuration and enablement before relying on it. Read proposals under the current report and the recent activity without starting any workflow:
+
+```bash
+quickflo triggers insight-proposals <widget-uuid> -j
+quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> -j
+quickflo triggers insight-activity <widget-uuid> -j
+```
+
+The review includes the affected subject, rationale, current permitted input schema, visible fixed values, suggestions, and expiry. The operator can adjust the suggested values and supply required human values using `quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --input-file approved-inputs.json`; `--input` and `--input-stdin` accept the same JSON object. For example `{"agents":2,"queueId":"support"}` supplies the inputs from the example policy. Fixed fields are resolved by the server. Confirmation always refreshes the review and checks expiration. A terminal requires an affirmative response, and non-interactive confirmation specifically requires `--yes` after human approval. AI agents must stop at review and input preparation; they must not approve, call a direct workflow as a workaround, or silently replace an expired proposal. The server handles permission, fingerprint, evidence and supersession checks and durable execution deduplication. Inspect `insight-activity` for results and permitted execution IDs.
+
+### Automatic responses and repeat behavior
+
+After testing a confirmed response, a dashboard and workflow administrator can author an automatic configuration with `config.insight.mode: "automatic"`. Automatic policies allow fixed values and bounded AI-suggested values. An integer or number needs a finite range within the workflow's own restrictions; string values require authorized choices or verifiable grounded evidence within accepted restrictions. The workflow must be runnable and must not require approval. Remove Ask user fields and retain operational safety limits inside the workflow. Omit `cooldownMinutes` to allow every eligible evaluation or provide a positive number of minutes (e.g. 60), scoped to the trigger and stable subject. Multiple triggers respond independently.
+
+Save the edited configuration with `triggers update --from-file`; the response is disabled. A human must review the exact source, target, and policy, then activate separately with `triggers enable <ref>` or the dashboard UI. Automatic activation requires a current signed-in dashboard and workflow administrator user session. The regular CLI PAT cannot grant this authority. Use the UI or an authorized user JWT if your human-approved CLI session supports it. The terminal requires an affirmative answer and a non-interactive operation requires `--yes` after that explicit approval. AI agents do not activate automatic responses. Automatic group selections are not supported for approval or dispatch; retain Confirm for leased groups. Only eligible scheduled evaluations can trigger automation; manual and historical report runs cannot spend live repeat state. An overdue, stale, blocked, or unverified proposal cannot be run automatically.
+
+```bash
+quickflo triggers insight-automations <widget-uuid> -j
+quickflo triggers insight-pause-automations <widget-uuid>
+quickflo triggers insight-resume-automations <widget-uuid>
+quickflo triggers insight-activity <widget-uuid> -j
+```
+
+The widget-wide control pauses automatic responses while leaving scheduled reports and human confirmations active. Already-running work may finish. Resume preserves individual disables and cooldowns and skips missed evaluations. These are explicit human-approved mutations with the signed-in administrator session requirement; a PAT can read permitted state but is not a user authorization substitute. Inspect activity for response outcomes, suppression, next eligibility and permitted execution links. No automatic proposal can be manually confirmed with `insight-confirm`.
+
+### Selected workflow context
+
+Authors may add up to two explicit tool workflows to `displayConfig.insights.contextWorkflows` to supply extra aggregate facts for scheduled reports. Each must belong to the same organization and workspace or installation as the dashboard, carry the `tool` tag, and have no human-approval requirement. Choose only read-only/context-collecting workflows. Their input policies contain fixed literal values at declared scalar paths, with no suggested or operator inputs. Each selected workflow executes before scheduled analysis through the ordinary workflow engine and incurs its regular workflow charges. Manual and chosen historical periods do not run selected context.
+
+For example, inside the existing `displayConfig.insights` object:
+
+```json
+"contextWorkflows": [
+  {
+    "workflowId": "aaaaaaaa-0000-4000-8000-000000000003",
+    "inputs": [{"path": ["queueId"], "source": "fixed", "value": "support"}],
+    "maxAgeSeconds": 300
+  }
+]
+```
+
+Use the destination's actual workflow UUID and its input contract. Return an object with ISO `observedAt`, at most 32 named scalar `facts`, and optionally an opaque source-owned `selection` containing `selectionId`, `version`, `expiresAt`, and nonnegative member `count`. Keep the result under 8,000 serialized bytes and finish within 30 seconds. Return aggregates and opaque references; member lists, raw records and fabricated selections are excluded. Expired or failed context is unavailable, not a zero or a verified clear.
+
+After checking and saving this configuration, an authorized dashboard and workflow administrator must explicitly authorize the scheduled context in the widget settings UI. Use `quickflo triggers insight-context-status <widget-uuid> -j` to inspect the status. Authoring, native pull/push, and portable export/import never grant context execution authority. Update context workflow IDs to the destination's IDs for a cross-organization move, then authorize in the UI. A change to the analysis or selected workflow invalidates the prior authorization; review and reauthorize deliberately.
+
+`triggers pull` and `push` preserve authored policies and workflow names, but Insight files never contain the server authorization receipt and are pushed disabled, even on update. `triggers update --from-file` disables a changed Confirm configuration unless `--enabled true` is explicitly supplied. Automatic configuration changes always save disabled and cannot be combined with activation. Re-enable deliberately after reviewing any changes. Insight source UUIDs are specific to the installed dashboard: when moving to a new organization, import the dashboard first, discover its new IDs, and replace both UUIDs in the trigger JSON before push. The CLI verifies the selected widget belongs to the requested dashboard. Never map a source by widget title or layout position.
+
+
+### Focused evaluation and recovery
+
+Use `quickflo triggers insight-settings <widget-uuid> -j` to check cost and availability. Default to briefing. An explicitly enrolled existing widget with `operationalAvailable` can use `mode: "operational"`, `intervalMinutes: 15`, `dateRange: "last 15 minutes"` and up to three findings. For 30 minutes change both the interval and window. Omit cron and auxiliary workflows. Show the owner the per-report price multiplied by 96 or 48 daily evaluations before any change. A rolling window alone leaves the briefing cadence unchanged.
+
+For a briefing, add `investigationWorkflows` alongside `contextWorkflows` to offer optional research. Use the same workflowId, inputs and maxAgeSeconds shape. Limit both lists together to two distinct workflows. For investigation allow only fixed strings or suggested strings with finite choices. The workflow can read approved stat cards on this dashboard through analytics.metric and return aggregate facts with core.return. Review and authorize it in the widget. No arbitrary code, nested calls, credentials or writes.
+
+For automatic responses with verified recovery use `onceUntilResolved: {"workflowId":"<context-workflow-uuid>"}` in place of cooldownMinutes. Bind a selected context workflow that reports fresh subjectType, subjectId, detectionKey, status and coverage facts. Only complete, verified clearance rearms a subject. Missing observations or AI judgment cannot clear it. Keep group selections in confirmed responses. Report applied or no_change explicitly with a short summary in Return. A completed execution alone says nothing about the effect. Recheck state before acting and let the workflow restore temporary changes even if evaluations stop.
+
 ## Filtering
 
 Three layers, all AND-ed at query time.

@@ -416,8 +416,43 @@ quickflo triggers push -d ./triggers --dry-run
 quickflo triggers push -d ./triggers
 ```
 
-Pulled files point at other resources by name, never by id, so they push into
-any org that has resources of the same names. A trigger names its workflow in
+### Insight responses
+
+```bash
+quickflo triggers insight-inputs 'Request backup' -j       # discover input paths and policies
+quickflo triggers list --widget <widget-uuid> -j           # responses configured on an Insight widget
+quickflo triggers list --where type:eq:insight -j           # all Insight responses
+quickflo triggers create -w 'Request backup' --type insight --from-file request-backup.json
+quickflo triggers enable request-backup                    # explicit activation after reviewing config
+quickflo triggers disable request-backup
+```
+
+Confirm and Automatic are available modes. Insight creates and file pushes are disabled by default and strip server authorization receipts. Automatic config updates always save disabled and require a separate human-reviewed activation. For Confirm, `--enabled true` may be supplied explicitly. Automatic activation requires a signed-in dashboard and workflow administrator user session; ordinary personal access tokens cannot grant automatic execution authority. See [the dashboard authoring guide](skill/building-dashboards.md#agent-insights-and-confirmed-responses) for the complete widget and configuration example, including rolling analysis windows. Cross-organization pushes require the destination's dashboard and widget UUIDs.
+
+For automatic responses, set `config.insight.mode` to `"automatic"`. Omit `cooldownMinutes` for Every evaluation, or use a positive minute duration such as `60` for a per-subject cooldown. Keep AI-suggested values bounded, with no Ask user fields or approval-required targets. Save disabled, review the exact source, target and policy, then have the human activate through the dashboard UI or `triggers enable <ref> --yes` with a signed-in user JWT. Never use AI judgment to activate an automatic response.
+
+```bash
+quickflo triggers insight-automations <widget-uuid> -j
+quickflo triggers insight-pause-automations <widget-uuid>
+quickflo triggers insight-resume-automations <widget-uuid>
+```
+
+These operations affect automatically triggered responses on one widget, while scheduled analysis and eligible confirmations continue. Pause does not stop already-running work. Resume preserves disabled individual triggers and existing cooldowns, and does not replay missed opportunities. A human explicitly approves the mutation (non-interactive calls require `--yes`). User-only operations require the signed-in administrator UI or an authorized user JWT; a PAT can inspect permitted state and author disabled configurations, but cannot activate automatic execution. The API enforces the actual identity kind and permissions.
+
+Review one current finding's proposed workflow response, then confirm it only after an operator approves the subject and inputs:
+
+```bash
+quickflo triggers insight-proposals <widget-uuid> -j
+quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> -j
+quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --input-file approved-inputs.json
+quickflo triggers insight-activity <widget-uuid> -j
+quickflo triggers insight-context-status <widget-uuid> -j
+quickflo triggers insight-settings <widget-uuid> -j
+```
+
+The review returns the permitted input schema, fixed values that can be shown, model suggestions, rationale, subject and expiry. Confirmation merges the supplied JSON object's dynamic values into suggestions and sends one explicit confirmation to the server. Use `--input`, `--input-file` or `--input-stdin`, one at a time. Fixed values remain server-owned. A terminal asks for a human confirmation. Non-interactive invocations require `--yes`, which is reserved for an operator's explicit approval of that exact proposal and inputs. An AI agent may inspect or prepare inputs for the operator, but must never approve a response. Automatic proposals cannot be manually confirmed. Expired, superseded, disabled or inaccessible proposals are refused by the server; the response activity contains permitted execution IDs for further inspection. Context workflow authorization is managed in the dashboard UI.
+
+Pulled files associate workflows by name, so they push into any org with matching workflows. Insight trigger source dashboard and widget UUIDs are organization-specific and must be updated before cross-org push. A trigger names its workflow in
 `"workflow"`. An MCP server is attached to no workflow, so its file has none;
 it names what it runs in `config.mcp.tools`:
 

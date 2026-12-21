@@ -16,6 +16,7 @@ import { resolveInstallAddresses } from './package-installs.ts';
 import { type Lookup } from './refs.ts';
 import { resolveWorkflowNames, resolveWorkflowRef } from './workflow-refs.ts';
 import { openSession } from './session.ts';
+import { fetchWidgetInsightTriggers } from './trigger-insight.ts';
 
 export interface TriggerRow {
   id: string;
@@ -139,6 +140,7 @@ function printTable(rows: TriggerRow[], ctx: TableContext): void {
 
 export interface TriggersListOptions extends ListOptions {
   workflow?: string;
+  widget?: string;
   by?: Lookup;
   apiUrl?: string;
   orgId?: string;
@@ -151,6 +153,10 @@ export async function runTriggersList(opts: TriggersListOptions): Promise<void> 
   let path: string;
   let header: string;
   let showWorkflow: boolean;
+  if (opts.widget && opts.workflow) throw new Error('Use either --widget or --workflow.');
+  if (opts.widget && (opts.where?.length || opts.rawQuery || opts.name || opts.limit)) {
+    throw new Error('--widget lists all responses for one widget; omit additional filters.');
+  }
   if (opts.workflow) {
     const wf = await resolveWorkflowRef(client, opts.workflow, opts.by);
     path = `/workflows/${wf.id}/triggers`;
@@ -158,17 +164,22 @@ export async function runTriggersList(opts: TriggersListOptions): Promise<void> 
     showWorkflow = false;
   } else {
     path = '/triggers';
-    header = 'all workflows';
+    header = opts.widget ? `Widget ${opts.widget}` : 'all workflows';
     showWorkflow = true;
   }
 
-  const rows = await fetchTriggers(client, path, {
-    name: opts.name,
-    where: opts.where,
-    rawQuery: opts.rawQuery,
-    limit: opts.limit,
-    order: opts.order ?? 'updatedAt:DESC',
-  });
+  const result = opts.widget
+    ? await fetchWidgetInsightTriggers<TriggerRow[] | TriggerListResponse>(client, opts.widget)
+    : undefined;
+  const rows = result
+    ? (Array.isArray(result) ? result : result.data ?? [])
+    : await fetchTriggers(client, path, {
+      name: opts.name,
+      where: opts.where,
+      rawQuery: opts.rawQuery,
+      limit: opts.limit,
+      order: opts.order ?? 'updatedAt:DESC',
+    });
   if (opts.json) {
     console.log(JSON.stringify(rows, null, 2));
     return;

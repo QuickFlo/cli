@@ -32,6 +32,7 @@ import {
 } from './trigger-mcp-refs.ts';
 import { listOrgInstalls, type OrgInstall, pickInstallForSlug } from './package-installs.ts';
 import { openSession } from './session.ts';
+import { stripInsightAuthorization, validateInsightSource } from './trigger-insight.ts';
 
 /**
  * Loose shape: only the fields the CLI reads for control flow are typed;
@@ -262,7 +263,10 @@ export function buildPayload(def: TriggerFile): Record<string, unknown> {
     body[key] = value;
   }
   const config = sanitizeConfig(def.config);
-  if (config !== undefined) body['config'] = config;
+  if (def.type === 'insight') {
+    body['enabled'] = false;
+    if (config) body['config'] = stripInsightAuthorization(config);
+  } else if (config !== undefined) body['config'] = config;
   return body;
 }
 
@@ -463,9 +467,14 @@ async function pushTriggerFile(
   for (const w of warnings) console.error(`  ${colors.yellow('!')} ${w}`);
   def = { ...def, config: resolvedConfig };
 
+  if (def.type === 'insight') await validateInsightSource(client, def.config);
   const existing = await listExistingTriggers(client, wf.id);
   const match = (def.id && existing.find((t) => t.id === def.id)) ||
     existing.find((t) => t.name && t.name === def.name);
+
+  if (match && match.type !== def.type && (match.type === 'insight' || def.type === 'insight')) {
+    throw new Error(`Trigger ${def.name} exists with a different type.`);
+  }
 
   if (dryRun) {
     const verb = match ? 'update' : 'create';
