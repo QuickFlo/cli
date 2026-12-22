@@ -24,15 +24,19 @@ import {
   collectFormWorkflowNames,
   formRefsToIds,
 } from './trigger-form-refs.ts';
+import { collectMcpToolNames, mcpToolsToIds } from './trigger-mcp-refs.ts';
 import {
-  collectMcpToolNames,
-  mcpToolsToIds,
-  type RefResolution,
-  workflowRefKey,
-} from './trigger-mcp-refs.ts';
-import { listOrgInstalls, type OrgInstall, pickInstallForSlug } from './package-installs.ts';
+  type ExistingWorkflow,
+  fetchToolIdMaps,
+  resolveWorkflowByName,
+  type ToolLookupContext,
+} from './tool-ref-lookups.ts';
 import { openSession } from './session.ts';
-import { stripInsightAuthorization, validateInsightSource } from './trigger-insight.ts';
+import {
+  resolveInsightRefs,
+  stripInsightAuthorization,
+  validateInsightSource,
+} from './trigger-insight.ts';
 
 /**
  * Loose shape: only the fields the CLI reads for control flow are typed;
@@ -52,12 +56,6 @@ export interface TriggerFile {
   enabled?: boolean;
   config?: Record<string, unknown>;
   [key: string]: unknown;
-}
-
-interface ExistingWorkflow {
-  id: string;
-  name: string;
-  packageInstallId?: string | null;
 }
 
 interface ExistingTrigger {
@@ -82,42 +80,6 @@ interface PushResult {
   url?: string;
   secret?: string;
   error?: string;
-}
-
-/**
- * Resolve a workflow name → org-owned workflow. Scoped to packageInstallId IS
- * NULL so triggers map to the user's own workflows, never a package's shadow
- * copy (packages can carry duplicate workflow names). Fails loudly on both
- * "not found" (the association is meaningless without a workflow) and ">1
- * match" (ambiguous — we refuse to guess which org-owned workflow is meant).
- */
-async function resolveWorkflowByName(
-  client: ApiClient,
-  name: string,
-): Promise<ExistingWorkflow> {
-  const params = new URLSearchParams();
-  params.set('where[name][$eq]', name);
-  params.set('where[organizationId][$eq]', client.orgId);
-  params.set('where[packageInstallId]', 'null');
-  params.set('options[limit]', '2'); // 2 so we can detect ambiguity
-  const res = await apiFetch<{ data: ExistingWorkflow[]; total: number }>(
-    client,
-    `/workflows?${params.toString()}`,
-  );
-  const matches = res.data ?? [];
-  if (matches.length === 0) {
-    throw new Error(
-      `no org-owned workflow named "${name}" — push the workflow before its triggers`,
-    );
-  }
-  if (matches.length > 1) {
-    throw new Error(
-      `workflow name "${name}" is ambiguous — ${matches.length}+ org-owned workflows share it (ids: ${
-        matches.map((m) => m.id).join(', ')
-      }); rename or disambiguate before pushing triggers`,
-    );
-  }
-  return matches[0];
 }
 
 /**
@@ -302,85 +264,21 @@ function updateTrigger(
 const NO_WORKFLOW = '—';
 
 /** Lookups one push run shares across its files. */
-interface PushContext {
-  /** The org's package installs, listed once and only if a server needs them. */
-  installs?: Promise<OrgInstall[]>;
-}
-
-/** A workflow from an installed package, by name within that install. */
-async function resolvePackagedWorkflow(
-  client: ApiClient,
-  name: string,
-  packageSlug: string,
-  installId: string,
-): Promise<RefResolution> {
-  const params = new URLSearchParams();
-  params.set('where[name][$eq]', name);
-  params.set('where[organizationId][$eq]', client.orgId);
-  params.set('where[packageInstallId][$eq]', installId);
-  params.set('options[limit]', '2');
-  const res = await apiFetch<{ data: ExistingWorkflow[] }>(
-    client,
-    `/workflows?${params.toString()}`,
-  );
-  const matches = res.data ?? [];
-  if (matches.length === 1) return { id: matches[0].id };
-  return {
-    error: matches.length === 0
-      ? `package "${packageSlug}" has no workflow named "${name}" in this organization`
-      : `package "${packageSlug}" has more than one workflow named "${name}"`,
-  };
-}
+type PushContext = ToolLookupContext;
 
 /**
  * Resolve an MCP server file's tool names to this org's ids. Hard: any name
  * that does not resolve throws, so a server is never pushed with a tool
- * quietly missing. (Pure rewrite lives in trigger-mcp-refs.ts; this does the
- * lookups it needs.)
+ * quietly missing. (Pure rewrite lives in trigger-mcp-refs.ts; the lookups it
+ * needs are in tool-ref-lookups.ts.)
  */
 async function resolveMcpToolRefs(
   client: ApiClient,
   config: Record<string, unknown> | undefined,
   ctx: PushContext,
 ): Promise<Record<string, unknown> | undefined> {
-  const names = collectMcpToolNames(config);
-  const slugs = new Set([
-    ...names.packageSlugs,
-    ...names.workflows.flatMap((ref) => (ref.packageSlug ? [ref.packageSlug] : [])),
-  ]);
-  const installBySlug = new Map<string, RefResolution>();
-  if (slugs.size > 0) {
-    ctx.installs ??= listOrgInstalls(client);
-    const installs = await ctx.installs;
-    for (const slug of slugs) installBySlug.set(slug, pickInstallForSlug(installs, slug));
-  }
-
-  const workflowByKey = new Map<string, RefResolution>();
-  await Promise.all(
-    [...new Map(names.workflows.map((ref) => [workflowRefKey(ref), ref]))].map(
-      async ([key, ref]) => {
-        if (!ref.packageSlug) {
-          try {
-            workflowByKey.set(key, { id: (await resolveWorkflowByName(client, ref.name)).id });
-          } catch (e) {
-            workflowByKey.set(key, { error: (e as Error).message });
-          }
-          return;
-        }
-        const install = installBySlug.get(ref.packageSlug);
-        if (!install || 'error' in install) {
-          workflowByKey.set(key, install ?? { error: `package "${ref.packageSlug}" not found` });
-          return;
-        }
-        workflowByKey.set(
-          key,
-          await resolvePackagedWorkflow(client, ref.name, ref.packageSlug, install.id),
-        );
-      },
-    ),
-  );
-
-  const { config: resolved, problems } = mcpToolsToIds(config, { workflowByKey, installBySlug });
+  const maps = await fetchToolIdMaps(client, collectMcpToolNames(config), ctx);
+  const { config: resolved, problems } = mcpToolsToIds(config, maps);
   if (problems.length > 0) throw new Error(problems.join('; '));
   return resolved;
 }
@@ -467,7 +365,12 @@ async function pushTriggerFile(
   for (const w of warnings) console.error(`  ${colors.yellow('!')} ${w}`);
   def = { ...def, config: resolvedConfig };
 
-  if (def.type === 'insight') await validateInsightSource(client, def.config);
+  // Insight actions: resolve the widget (dashboard name + widget title) and
+  // the once-until-resolved workflow to this org's ids. Hard: a miss throws.
+  if (def.type === 'insight') {
+    def = { ...def, config: await resolveInsightRefs(client, def.config, ctx) };
+    await validateInsightSource(client, def.config);
+  }
   const existing = await listExistingTriggers(client, wf.id);
   const match = (def.id && existing.find((t) => t.id === def.id)) ||
     existing.find((t) => t.name && t.name === def.name);

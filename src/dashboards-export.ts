@@ -10,6 +10,11 @@
  *
  * The rewrite logic mirrors apps/ui exportDashboardJson so exports interop with
  * the in-app importer.
+ *
+ * An Agent Insights widget keeps its tool ids as stored. A top-level
+ * `insightTools` list names each one (workflow name, package slug), so an
+ * import can find the same tool in an org that does not have the id (see
+ * insight-tool-refs.ts). The app's export writes the same list.
  */
 
 import { colors } from '@cliffy/ansi/colors';
@@ -21,9 +26,11 @@ import {
   isAgentInsightsWidget,
   resolveDashboardRef,
 } from './dashboards-refs.ts';
-import { info } from './log.ts';
+import { info, warn } from './log.ts';
 import { collectSourceIds } from './dashboards-get.ts';
+import { collectInsightToolIds, nameInsightTools } from './insight-tool-refs.ts';
 import { openSession } from './session.ts';
+import { fetchToolNameMaps } from './tool-ref-lookups.ts';
 
 function sourceAlias(id: string): string {
   return `ds_${id.replace(/-/g, '_')}`;
@@ -351,7 +358,15 @@ export async function runDashboardsExport(
   const resolved = await resolveDashboardRef(client, opts.ref);
   const dash = await fetchDashboard(client, resolved.id);
   const allSources = await fetchDataSources(client);
-  const payload = buildExportPayload(dash, allSources);
+  const exported = buildExportPayload(dash, allSources);
+  // An Insights widget's tool ids mean nothing in another org: name each one.
+  const widgets: unknown[] = Array.isArray(exported['widgets']) ? exported['widgets'] : [];
+  const { insightTools, warnings } = nameInsightTools(
+    widgets,
+    await fetchToolNameMaps(client, collectInsightToolIds(widgets)),
+  );
+  for (const warning of warnings) warn(`  ${colors.yellow('!')} ${warning}`);
+  const payload = insightTools.length > 0 ? { ...exported, insightTools } : exported;
   const json = JSON.stringify(payload, null, 2) + '\n';
 
   if (opts.out) {

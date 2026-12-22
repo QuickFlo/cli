@@ -28,6 +28,10 @@
  * The server token (`config.mcp.secret`) never lands on disk and is never
  * sent: the server generates it on create and keeps it on update.
  *
+ * An Agent Insights widget uses the same tool selection, but a dashboard
+ * export keeps its ids and names them in a separate list (see
+ * insight-tool-refs.ts). The name maps and lookups are shared with it.
+ *
  * Every function here is pure (no network): the runners do the lookups and
  * hand in plain maps, so the rewrite logic is unit-tested in isolation (see
  * trigger-mcp-refs.test.ts).
@@ -43,10 +47,9 @@ function mcpOf(config: Obj | undefined): Obj | undefined {
   return asObj(config?.['mcp']);
 }
 
-function toolsOf(config: Obj | undefined): Obj[] {
-  const tools = mcpOf(config)?.['tools'];
-  if (!Array.isArray(tools)) return [];
-  return tools.map((entry) => asObj(entry)).filter((entry): entry is Obj => !!entry);
+function objects(entries: unknown): Obj[] {
+  if (!Array.isArray(entries)) return [];
+  return entries.map((entry) => asObj(entry)).filter((entry): entry is Obj => !!entry);
 }
 
 function str(v: unknown): string | undefined {
@@ -75,7 +78,7 @@ export function collectMcpToolIds(
 ): { workflowIds: string[]; installIds: string[] } {
   const workflowIds: string[] = [];
   const installIds: string[] = [];
-  for (const entry of toolsOf(config)) {
+  for (const entry of objects(mcpOf(config)?.['tools'])) {
     if (isPack(entry)) {
       const id = str(entry['packageInstallId']);
       if (id) installIds.push(id);
@@ -85,6 +88,27 @@ export function collectMcpToolIds(
     }
   }
   return { workflowIds, installIds };
+}
+
+/**
+ * Name every workflow a tool entry can point at. A workflow from a package is
+ * named with its package's slug. One whose install cannot be named is left
+ * out, so it is not mistaken for one of the org's own workflows.
+ */
+export function nameToolWorkflows(
+  workflows: Iterable<[string, { name: string; packageInstallId?: string | null }]>,
+  packageSlugByInstallId: Map<string, string>,
+): Map<string, WorkflowNameRef> {
+  const out = new Map<string, WorkflowNameRef>();
+  for (const [id, workflow] of workflows) {
+    if (!workflow.packageInstallId) {
+      out.set(id, { name: workflow.name });
+      continue;
+    }
+    const packageSlug = packageSlugByInstallId.get(workflow.packageInstallId);
+    if (packageSlug) out.set(id, { name: workflow.name, packageSlug });
+  }
+  return out;
 }
 
 export interface McpNameMaps {
@@ -107,6 +131,52 @@ function renamed(entry: Obj, idField: string, names: Obj): Obj {
 }
 
 /**
+ * Rewrite the ids in a list of tool entries to names. An entry whose workflow
+ * or install is not in `maps` is left out with a warning.
+ */
+function toolEntriesToNames(
+  entries: unknown[],
+  maps: McpNameMaps,
+): { tools: unknown[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const tools: unknown[] = [];
+  (structuredClone(entries) as unknown[]).forEach((raw, index) => {
+    const entry = asObj(raw);
+    if (!entry) {
+      tools.push(raw);
+      return;
+    }
+    if (isPack(entry)) {
+      const id = str(entry['packageInstallId']);
+      const slug = id ? maps.packageSlugByInstallId.get(id) : undefined;
+      if (!slug) {
+        warnings.push(
+          `tool ${index + 1}: package install ${id} was not found in this organization; left out`,
+        );
+        return;
+      }
+      tools.push(renamed(entry, 'packageInstallId', { packageSlug: slug }));
+      return;
+    }
+    const id = str(entry['templateId']);
+    const ref = id ? maps.workflowById.get(id) : undefined;
+    if (!ref) {
+      warnings.push(
+        `tool ${index + 1}: workflow ${id} was not found in this organization; left out`,
+      );
+      return;
+    }
+    tools.push(
+      renamed(entry, 'templateId', {
+        workflowName: ref.name,
+        ...(ref.packageSlug ? { packageSlug: ref.packageSlug } : {}),
+      }),
+    );
+  });
+  return { tools, warnings };
+}
+
+/**
  * Pull side: rewrite tool ids to names and drop the token. Returns the config
  * unchanged when it is not an MCP server's.
  */
@@ -117,48 +187,13 @@ export function mcpToolsToNames(
   const mcp = mcpOf(config);
   if (!config || !mcp) return { config, warnings: [] };
 
-  const warnings: string[] = [];
   const out = structuredClone(config);
   const outMcp = out['mcp'] as Obj;
   delete outMcp['secret'];
 
-  if (Array.isArray(mcp['tools'])) {
-    const tools: unknown[] = [];
-    (structuredClone(mcp['tools']) as unknown[]).forEach((raw, index) => {
-      const entry = asObj(raw);
-      if (!entry) {
-        tools.push(raw);
-        return;
-      }
-      if (isPack(entry)) {
-        const id = str(entry['packageInstallId']);
-        const slug = id ? maps.packageSlugByInstallId.get(id) : undefined;
-        if (!slug) {
-          warnings.push(
-            `tool ${index + 1}: package install ${id} was not found in this organization; left out`,
-          );
-          return;
-        }
-        tools.push(renamed(entry, 'packageInstallId', { packageSlug: slug }));
-        return;
-      }
-      const id = str(entry['templateId']);
-      const ref = id ? maps.workflowById.get(id) : undefined;
-      if (!ref) {
-        warnings.push(
-          `tool ${index + 1}: workflow ${id} was not found in this organization; left out`,
-        );
-        return;
-      }
-      tools.push(
-        renamed(entry, 'templateId', {
-          workflowName: ref.name,
-          ...(ref.packageSlug ? { packageSlug: ref.packageSlug } : {}),
-        }),
-      );
-    });
-    outMcp['tools'] = tools;
-  }
+  if (!Array.isArray(mcp['tools'])) return { config: out, warnings: [] };
+  const { tools, warnings } = toolEntriesToNames(mcp['tools'], maps);
+  outMcp['tools'] = tools;
   return { config: out, warnings };
 }
 
@@ -168,7 +203,7 @@ export function collectMcpToolNames(
 ): { workflows: WorkflowNameRef[]; packageSlugs: string[] } {
   const workflows: WorkflowNameRef[] = [];
   const packageSlugs: string[] = [];
-  for (const entry of toolsOf(config)) {
+  for (const entry of objects(mcpOf(config)?.['tools'])) {
     const slug = str(entry['packageSlug']);
     if (isPack(entry)) {
       if (slug && !str(entry['packageInstallId'])) packageSlugs.push(slug);
@@ -193,6 +228,57 @@ export interface McpIdMaps {
 }
 
 /**
+ * Rewrite the names in a list of tool entries back to target-org ids. A name
+ * that does not resolve is reported in `problems` and its entry is returned
+ * as written. An entry that already carries an id is returned as written.
+ */
+function toolEntriesToIds(
+  entries: unknown[],
+  maps: McpIdMaps,
+): { tools: unknown[]; problems: string[] } {
+  const problems: string[] = [];
+  const tools = (structuredClone(entries) as unknown[]).map((raw, index) => {
+    const entry = asObj(raw);
+    if (!entry) return raw;
+    const slug = str(entry['packageSlug']);
+
+    if (isPack(entry)) {
+      if (str(entry['packageInstallId'])) return entry;
+      if (!slug) {
+        problems.push(`tool ${index + 1}: a tool pack needs 'packageSlug'`);
+        return entry;
+      }
+      const resolved = maps.installBySlug.get(slug);
+      if (!resolved || 'error' in resolved) {
+        problems.push(
+          `tool ${index + 1}: ${resolved?.error ?? `package "${slug}" was not looked up`}`,
+        );
+        return entry;
+      }
+      return renamedToId(entry, ['packageSlug'], 'packageInstallId', resolved.id);
+    }
+
+    if (str(entry['templateId'])) return entry;
+    const name = str(entry['workflowName']);
+    if (!name) {
+      problems.push(`tool ${index + 1}: a workflow tool needs 'workflowName'`);
+      return entry;
+    }
+    const resolved = maps.workflowByKey.get(
+      workflowRefKey({ name, ...(slug ? { packageSlug: slug } : {}) }),
+    );
+    if (!resolved || 'error' in resolved) {
+      problems.push(
+        `tool ${index + 1}: ${resolved?.error ?? `workflow "${name}" was not looked up`}`,
+      );
+      return entry;
+    }
+    return renamedToId(entry, ['workflowName', 'packageSlug'], 'templateId', resolved.id);
+  });
+  return { tools, problems };
+}
+
+/**
  * Push side: rewrite tool names back to target-org ids and drop the token.
  * Every name that does not resolve is reported in `problems`; the caller must
  * not send the config when there are any. An entry that already carries an id
@@ -205,48 +291,13 @@ export function mcpToolsToIds(
   const mcp = mcpOf(config);
   if (!config || !mcp) return { config, problems: [] };
 
-  const problems: string[] = [];
   const out = structuredClone(config);
   const outMcp = out['mcp'] as Obj;
   delete outMcp['secret'];
 
-  if (Array.isArray(outMcp['tools'])) {
-    outMcp['tools'] = (outMcp['tools'] as unknown[]).map((raw, index) => {
-      const entry = asObj(raw);
-      if (!entry) return raw;
-      const label = `tool ${index + 1}`;
-      const slug = str(entry['packageSlug']);
-
-      if (isPack(entry)) {
-        if (str(entry['packageInstallId'])) return entry;
-        if (!slug) {
-          problems.push(`${label}: a tool pack needs 'packageSlug'`);
-          return entry;
-        }
-        const resolved = maps.installBySlug.get(slug);
-        if (!resolved || 'error' in resolved) {
-          problems.push(`${label}: ${resolved?.error ?? `package "${slug}" was not looked up`}`);
-          return entry;
-        }
-        return renamedToId(entry, ['packageSlug'], 'packageInstallId', resolved.id);
-      }
-
-      if (str(entry['templateId'])) return entry;
-      const name = str(entry['workflowName']);
-      if (!name) {
-        problems.push(`${label}: a workflow tool needs 'workflowName'`);
-        return entry;
-      }
-      const resolved = maps.workflowByKey.get(
-        workflowRefKey({ name, ...(slug ? { packageSlug: slug } : {}) }),
-      );
-      if (!resolved || 'error' in resolved) {
-        problems.push(`${label}: ${resolved?.error ?? `workflow "${name}" was not looked up`}`);
-        return entry;
-      }
-      return renamedToId(entry, ['workflowName', 'packageSlug'], 'templateId', resolved.id);
-    });
-  }
+  if (!Array.isArray(outMcp['tools'])) return { config: out, problems: [] };
+  const { tools, problems } = toolEntriesToIds(outMcp['tools'], maps);
+  outMcp['tools'] = tools;
   return { config: out, problems };
 }
 

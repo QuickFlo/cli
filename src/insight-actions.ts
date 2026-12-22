@@ -37,6 +37,8 @@ export interface InsightReview {
   schema: JsonObject;
   fixed: JsonObject;
   suggestions: JsonObject;
+  /** Present only on a run-again review: what the failed run was sent. */
+  values?: JsonObject;
   expiresAt: string;
 }
 interface ReviewedProposal {
@@ -97,13 +99,20 @@ export async function fetchInsightProposals(client: ApiClient, widgetId: string)
   };
 }
 
-/** The report supplies the affected subject and rationale. The review endpoint supplies the live policy. */
+/**
+ * The report supplies the affected subject and rationale. The review endpoint supplies the live policy.
+ * `retryOf` names a failed run from Activity: the server then also returns the values that run was sent.
+ */
 export async function fetchInsightReview(
   client: ApiClient,
   ref: InsightProposalRef,
   now: () => number = Date.now,
+  retryOf?: string,
 ): Promise<ReviewedProposal> {
-  const path = proposalPath(ref); // validate every identifier before reading anything
+  // Validate every identifier before reading anything.
+  const path = retryOf === undefined
+    ? proposalPath(ref)
+    : `${proposalPath(ref)}?retryOf=${uuid(retryOf, '--retry-of')}`;
   const view = await apiFetch<InsightView>(
     client,
     `${reportPath(ref.widgetId)}/reports/${ref.reportId}`,
@@ -120,7 +129,7 @@ export async function fetchInsightReview(
   }
   if (proposal.mode !== undefined && proposal.mode !== 'confirm') {
     throw new UserError(
-      'Automatic Insight responses are evaluated by the scheduler and cannot be manually confirmed.',
+      'Automatic actions are started by scheduled reports and cannot be manually confirmed.',
     );
   }
   assertCurrentExpiry(proposal.expiresAt, now());
@@ -134,6 +143,7 @@ export async function fetchInsightReview(
   assertObject(review.schema, 'Review schema');
   assertObject(review.fixed, 'Fixed values');
   assertObject(review.suggestions, 'Suggestions');
+  if (review.values !== undefined) assertObject(review.values, 'Sent values');
   return {
     widgetId: ref.widgetId,
     reportId: ref.reportId,
@@ -187,13 +197,15 @@ function mergeInputs(base: JsonObject, overrides: JsonObject): JsonObject {
   return Object.fromEntries(entries);
 }
 
+/** A run-again review starts from what the failed run was sent. Any other review starts from the suggestions. */
 export function buildInsightConfirmationInputs(
   review: InsightReview,
   overrides: JsonObject,
 ): JsonObject {
-  validateInputPaths(review.suggestions, review.schema);
+  const base = review.values ?? review.suggestions;
+  validateInputPaths(base, review.schema);
   validateInputPaths(overrides, review.schema);
-  return mergeInputs(review.suggestions, overrides);
+  return mergeInputs(base, overrides);
 }
 
 interface ConfirmationOptions {
@@ -201,6 +213,8 @@ interface ConfirmationOptions {
   isTerminal: boolean;
   approve: (preview: ReviewedProposal & { inputs: JsonObject }) => Promise<boolean>;
   now?: () => number;
+  /** The failed run to run again, by its Activity id. */
+  retryOf?: string;
 }
 
 /** Require explicit approval in all contexts. A non-terminal is never an implied yes. */
@@ -216,7 +230,7 @@ export async function confirmInsightProposal(
     );
   }
   const now = options.now ?? Date.now;
-  const reviewed = await fetchInsightReview(client, ref, now);
+  const reviewed = await fetchInsightReview(client, ref, now, options.retryOf);
   const inputs = buildInsightConfirmationInputs(reviewed.review, overrides);
   if (!options.yes && !await options.approve({ ...reviewed, inputs })) {
     throw new UserError('Insight proposal confirmation declined.');
@@ -224,7 +238,10 @@ export async function confirmInsightProposal(
   assertCurrentExpiry(reviewed.review.expiresAt, now());
   return await apiFetch(client, `${proposalPath(ref)}/confirm`, {
     method: 'POST',
-    body: JSON.stringify({ inputs }),
+    body: JSON.stringify({
+      inputs,
+      ...(options.retryOf === undefined ? {} : { retryOf: options.retryOf }),
+    }),
   });
 }
 
@@ -259,9 +276,13 @@ export async function runInsightProposals(
   const { client } = await openSession(opts, 'triggers insight-proposals');
   console.log(JSON.stringify(await fetchInsightProposals(client, opts.widgetId), null, 2));
 }
-export async function runInsightReview(opts: SessionOptions & InsightProposalRef): Promise<void> {
+export async function runInsightReview(
+  opts: SessionOptions & InsightProposalRef & { retryOf?: string },
+): Promise<void> {
   const { client } = await openSession(opts, 'triggers insight-review');
-  console.log(JSON.stringify(await fetchInsightReview(client, opts), null, 2));
+  console.log(
+    JSON.stringify(await fetchInsightReview(client, opts, Date.now, opts.retryOf), null, 2),
+  );
 }
 export async function runInsightActivity(
   opts: SessionOptions & { widgetId: string },
@@ -292,7 +313,10 @@ export async function runInsightContextStatus(
   console.log(JSON.stringify(await fetchInsightContextStatus(client, opts.widgetId), null, 2));
 }
 export async function runInsightConfirm(
-  opts: SessionOptions & InsightProposalRef & InsightInputOptions & { yes?: boolean },
+  opts: SessionOptions & InsightProposalRef & InsightInputOptions & {
+    yes?: boolean;
+    retryOf?: string;
+  },
 ): Promise<void> {
   const isTerminal = isStdinTTY() && !opts.inputStdin;
   if (!opts.yes && !isTerminal) {
@@ -305,12 +329,17 @@ export async function runInsightConfirm(
   const result = await confirmInsightProposal(client, opts, overrides, {
     yes: opts.yes,
     isTerminal,
+    retryOf: opts.retryOf,
     approve: async (preview) => {
       console.error(
         JSON.stringify({ organization: { id: org.id, name: org.name }, ...preview }, null, 2),
       );
       await Deno.stderr.write(
-        new TextEncoder().encode('Confirm this workflow response with these inputs? [y/N] '),
+        new TextEncoder().encode(
+          opts.retryOf === undefined
+            ? 'Approve this action with these inputs? [y/N] '
+            : 'Run this action again with these inputs? [y/N] ',
+        ),
       );
       const buffer = new Uint8Array(16);
       const n = await Deno.stdin.read(buffer);

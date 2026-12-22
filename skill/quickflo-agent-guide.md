@@ -125,25 +125,27 @@ When **authoring or modifying a package**, publishing settings pages, or configu
 
 `packages settings` exposes `published` (publisher version declarations), `describe` (installed sources), `records`, `options`, `save`, and `delete`. Use each command's `--help` for arguments. Installed operations take the **install id** and **source id**, not the package id or resolved table name.
 
-### Insight responses
+### Agent Insights: tools and actions
 
-Read `triggers insight-settings <widget-uuid> -j` before proposing faster evaluation. See the Agent Insights section in the dashboard guide for gated schedules, verified investigations, once until resolved and workflow-owned restoration. Never enable responses, authorize context or confirm a proposal on behalf of the AI.
+The full guide is the "Agent Insights and actions" section of [building-dashboards.md](building-dashboards.md): the widget's settings, the 15 or 30 minute schedule, prerun tools and agent tools, actions, and moving a widget to another organization. Read it before changing any of these.
 
-
-Configure responses separately from the report's authored analysis. An Insight trigger connects an Agent Insights widget to a target workflow with a stable named detection, criteria, subject type and input policies. Use `triggers insight-inputs <workflow-ref> -j` to discover the target's input paths and `triggers list --widget <widget-uuid> -j` to discover its configured responses (or `triggers list --where type:eq:insight -j` for the organization). See the Agent Insights section of [building-dashboards.md](building-dashboards.md) for a complete widget and trigger example.
-
-Confirm and Automatic are available. Newly created and file-pushed Insight triggers are disabled, without imported authorization. Automatic config edits always save disabled and require separate activation; `triggers update --from-file --enabled true` cannot activate an automatic response. Omit `cooldownMinutes` for Every evaluation or set a positive minute duration (per stable subject). Automatic policies require bounded suggested inputs and no human-only input or approval-required workflow. A human dashboard and workflow administrator must review and authorize activation in the dashboard UI or via `triggers enable <ref> --yes` with an authorized signed-in user JWT; ordinary personal access tokens cannot authorize automatic execution. A terminal asks for human approval. Never grant automatic authority solely on model judgment. `triggers disable <ref>` pauses the individual response; the widget can keep publishing reports. Keep business changes inside the workflow and use rolling windows (for example `last 30 minutes`) in the analysis configuration and query verification.
-
-Read the published response proposals and handoff history without triggering a workflow:
+- **Widget.** An Agent Insights widget is part of a dashboard file (`chartType: "agent-insights"`, settings under `displayConfig.insights`). `triggers insight-settings <widget-uuid> -j` returns the price of a report and whether the widget can use a 15 or 30 minute schedule.
+- **Tools.** A prerun tool (`contextWorkflows`) runs before every report. Agent tools (`agentTools`) are workflows or tool packs the report writer may call. Reports use them only after an administrator approves them, which happens when a signed-in dashboard and workflow administrator saves the widget's settings in the app. A CLI push never approves, and a push that changes the widget's Insights settings removes an approval. Check with `triggers insight-context-status <widget-uuid> -j`.
+- **Action.** A trigger of type `insight` that lets a finding start a workflow. `mode: "confirm"` is Requires approval, `mode: "automatic"` is Automatic. Discover with `triggers insight-inputs <workflow-ref> -j` and `triggers list --widget <widget-uuid> -j`. An action is saved turned off by `triggers create` and `triggers push`. Turning an Automatic action on needs a signed-in administrator in the app: a personal access token is refused.
 
 ```bash
-quickflo triggers insight-proposals <widget-uuid> -j
-quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> -j
-quickflo triggers insight-activity <widget-uuid> -j
-quickflo triggers insight-context-status <widget-uuid> -j
+quickflo triggers insight-proposals <widget-uuid> -j                              # actions the current report offers
+quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> -j   # schema, fixed values, suggestions, expiry
+quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --input-file approved.json
+quickflo triggers insight-activity <widget-uuid> -j                               # runs, with id, status and result
+quickflo triggers insight-review  ... --retry-of <activity-id> -j                 # a failed run: also returns `values`, what it was sent
+quickflo triggers insight-confirm ... --retry-of <activity-id>                    # run it again, starting from those values
+quickflo triggers insight-automations <widget-uuid> -j                            # are Automatic actions paused on this widget
 ```
 
-The current report supplies exact report and proposal UUIDs. Review returns the subject, rationale, live input schema, visible fixed values, suggested values and expiry. Present these and any missing operator values to the human. The human confirms using `quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --input-file approved.json` (or `--input` / `--input-stdin`). The terminal requires an affirmative answer. Non-interactive confirmation requires `--yes` and is only for a previously reviewed and explicitly human-approved proposal and input set. **Never use an agent's own judgment as approval, send a confirmation automatically, or substitute a direct workflow run for confirmation.** Do not retry an expired or superseded proposal with different IDs. Read activity and refresh the current report. Context workflow selections can be authored in the widget config, and authorization is a separate human-only UI action. Automatic proposals are scheduler-owned and cannot be manually confirmed. Inspect the widget-level automation control with `quickflo triggers insight-automations <widget-uuid> -j`. `insight-pause-automations` and `insight-resume-automations` require explicit human approval (`--yes` for a non-interactive call) and a signed-in administrator session; the server verifies the token kind. Pause permits already-running workflows to finish, and scheduled analysis and confirmations continue. Resume does not reset cooldowns, enable disabled responses or replay missed decisions.
+**Approval is a person's decision.** Stop at `insight-review`: show the person the review and the inputs you prepared. `insight-confirm` asks for a yes at the terminal, and without a terminal it needs `--yes`, which you pass only after the person approved that proposal and those inputs. Never approve on your own judgment, never run the workflow directly in place of approving, and never swap in another proposal when one has expired. The same goes for turning an action on and for `insight-pause-automations` / `insight-resume-automations`, which also need a signed-in administrator.
+
+**Moving a widget between organizations** is a four step recipe in building-dashboards.md: `workflows pull` / `push`, `dashboards export` / `import`, `triggers pull` / `push`, then three steps a person does in the target organization's app. A dashboard export keeps tool ids and lists their names beside them (import uses the id if the target has it, the name if not), and an action file names its dashboard, widget and workflows. Prefix every command with `QF_PROFILE=<profile>` because the two organizations are two profiles.
 
 ### data-stores — querying, paginating, and exporting entries
 

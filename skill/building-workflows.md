@@ -272,11 +272,27 @@ also retained in tab-scoped browser storage when returning to that same form.
 Its server-enforced expiry and trigger scope are unchanged; tokens are not
 shared across different forms. Explicit sign-out clears the saved session.
 
-## Respond to Agent Insights
+## Workflows for Agent Insights
 
-Start with a runnable workflow in the dashboard’s organization. Give scalar inputs short titles, units, numeric bounds and finite choices. Use a saved trigger to narrow these options, keep protected inputs fixed and reserve `initial.insight` for platform-supplied evidence. See the dashboard guide for setup, review and activation.
+An Agent Insights widget uses workflows in two ways. The dashboard guide ([building-dashboards.md](building-dashboards.md), "Agent Insights and actions") covers the widget and trigger settings. This is what the workflow itself must do.
 
-- Read `{{initial.insight.observation.subject.id}}` only if verified context is enabled. Recheck the current scope, staffing and campaign limits before acting. Use the execution ID for idempotent retries and keep restoration independent of the next report.
-- For a group, resolve `{{initial.insight.observation.selection.selectionId}}` only under the current organization, operator, source, subject, version and expiry. Stop on any mismatch. Keep individual members inside the selecting workflow.
-- Return `outcome` as `applied` or `no_change` with a short plain-text `summary`. A successful execution alone cannot demonstrate business impact. Compare later measurements separately.
-- An automatic response must run without approval. For verified recovery, bind an authorized context workflow with `observedAt` and scalar `facts` for subjectType, subjectId, detectionKey, coverage and status. Return unknown on missing or incomplete measurements. Only fresh complete clear can rearm the same subject.
+**A workflow an action starts.** Any runnable workflow in the dashboard's organization. Give its scalar inputs short titles, units, numeric limits and finite choices: the action can narrow them, never widen them.
+
+- Every run receives `initial.insight`, so do not declare an input named `insight`. Its keys are snake_case: `widget_id`, `dashboard_id`, `report_id`, `finding_id`, and `observation` with `detection_key`, `subject`, `facts`, `coverage`, `status`, `evaluated_at` and more. For example `{{ initial.insight.observation.detection_key }}`.
+- Recheck the current state before changing anything. The finding describes what a report saw, not what is true when the workflow runs.
+- When a prerun tool returned a `selection`, it arrives as `initial.insight.observation.selection` with `selection_id`, `version`, `expires_at` and `count`. Resolve the group inside the workflow and stop if it has expired.
+- End with a Return whose data has `outcome`, `applied` or `no_change`, and a short `summary`. Activity shows both. A run that finished says nothing about its effect unless the workflow reports it.
+- For an Automatic action the workflow must not ask for approval and must not be a template.
+
+**A prerun tool.** A workflow tagged `tool` that does not ask for approval. It runs before each report with fixed inputs, must finish within 30 seconds, and must Return at most 8,000 bytes in this shape:
+
+```json
+{
+  "observed_at": "2026-12-21T15:04:05Z",
+  "facts": {"waiting": 14, "ready_agents": 3}
+}
+```
+
+`observed_at` is an ISO date and time with an offset. `facts` holds up to 32 scalar values (string up to 500 characters, number, boolean or null) under names of letters, digits and underscores. To back an Automatic action's `onceUntilResolved` rule, the facts must include `subject_type`, `subject_id`, `detection_key`, `coverage` (`complete`) and `status`.
+
+**An agent tool.** An ordinary tool workflow, as described under "Tool workflows" above. The report writer reads the first 16,000 bytes of what it returns, and each call is limited to 30 seconds.

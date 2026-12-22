@@ -23,7 +23,11 @@ import { apiFetch } from './api.ts';
 import { type Lookup } from './refs.ts';
 import { resolveWorkflowRef } from './workflow-refs.ts';
 import { openSession } from './session.ts';
-import { stripInsightAuthorization, validateInsightSource } from './trigger-insight.ts';
+import {
+  resolveInsightRefs,
+  stripInsightAuthorization,
+  validateInsightSource,
+} from './trigger-insight.ts';
 
 type TriggerType = 'webhook' | 'schedule' | 'event' | 'form' | 'mcp' | 'insight';
 
@@ -144,6 +148,7 @@ export async function runTriggersCreate(
 
   if (body['type'] === 'insight') {
     if (opts.secret !== undefined) throw new Error('--secret applies only to webhook triggers.');
+    body['config'] = await resolveInsightRefs(client, body['config']);
     await validateInsightSource(client, body['config']);
     body['config'] = stripInsightAuthorization(body['config'] as Record<string, unknown>);
     body['enabled'] = false;

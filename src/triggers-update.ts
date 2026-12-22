@@ -15,7 +15,11 @@ import { type Lookup } from './refs.ts';
 import { openSession } from './session.ts';
 import { resolveTriggerRef } from './trigger-refs.ts';
 import { fetchTrigger } from './triggers-get.ts';
-import { prepareInsightUpdate, validateInsightSource } from './trigger-insight.ts';
+import {
+  prepareInsightUpdate,
+  resolveInsightRefs,
+  validateInsightSource,
+} from './trigger-insight.ts';
 
 function parseBool(v: string): boolean {
   if (v === 'true' || v === '1') return true;
@@ -55,7 +59,10 @@ export async function runTriggersUpdate(
   const existing = await fetchTrigger(client, resolved.id);
   if (existing.type === 'insight') {
     if (opts.secret !== undefined) throw new Error('--secret applies only to webhook triggers.');
-    if (body['config'] !== undefined) await validateInsightSource(client, body['config']);
+    if (body['config'] !== undefined) {
+      body['config'] = await resolveInsightRefs(client, body['config']);
+      await validateInsightSource(client, body['config']);
+    }
     body = prepareInsightUpdate(body, existing['config'], opts.enabled !== undefined);
   }
 

@@ -41,12 +41,12 @@ Deno.test('Insight source validation and discovery use exact target ids without 
     await assertRejects(
       () => validateInsightSource(client, { insight: { ...repeat, cooldownMinutes: 30 } }),
       UserError,
-      'without cooldown',
+      'no cooldownMinutes',
     );
     await assertRejects(
       () => validateInsightSource(client, { insight: repeat }),
       UserError,
-      'context workflow',
+      'prerun tool',
     );
     chartType = 'bar';
     await assertRejects(() => validateInsightSource(client, config), Error, 'not found');

@@ -8,6 +8,7 @@
 import { assertEquals } from '@std/assert';
 import { buildFileShape, type RemoteTrigger } from './triggers-pull.ts';
 import { buildPayload, type TriggerFile } from './triggers-push.ts';
+import { insightRefsToIds } from './trigger-insight-refs.ts';
 
 function webhookTrigger(): RemoteTrigger {
   return {
@@ -247,7 +248,6 @@ Deno.test('Insight pull and push preserve authored policies but never grant acti
     subjectType: 'queue',
     mode: 'confirm',
     inputs: [{ path: ['queueId'], source: 'user', choices: ['sales'] }],
-    includeContext: true,
     authorization: {
       actorId: 'user',
       authorizedAt: '2026-12-01T00:00:00.000Z',
@@ -277,4 +277,82 @@ Deno.test('Insight pull and push preserve authored policies but never grant acti
   assertEquals(payload['enabled'], false);
   assertEquals(payload['config'], { insight: authored });
   assertEquals('workflow' in payload, false);
+});
+
+Deno.test('Insight pull names the widget and push sends the target ids, still off and unapproved', () => {
+  const sourceDashboard = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const sourceWidget = 'aaaaaaaa-0000-4000-8000-000000000002';
+  const sourcePrerun = 'aaaaaaaa-0000-4000-8000-000000000003';
+  const authored = {
+    label: 'Request backup',
+    detectionKey: 'staffing_gap',
+    criteria: 'Queue has a staffing shortfall',
+    subjectType: 'queue',
+    mode: 'automatic',
+    inputs: [{ path: ['queueId'], source: 'suggested', choices: ['sales'] }],
+  };
+  const trigger: RemoteTrigger = {
+    id: 'trigger',
+    name: 'request-backup',
+    type: 'insight',
+    enabled: true,
+    config: {
+      insight: {
+        dashboardId: sourceDashboard,
+        widgetId: sourceWidget,
+        ...authored,
+        onceUntilResolved: { workflowId: sourcePrerun },
+        authorization: { actorId: 'user', authorizedAt: '2026-12-01T00:00:00.000Z' },
+      },
+    },
+  };
+  const { shape, warnings } = buildFileShape(trigger, 'Request Backup', {
+    workflowIdToName: new Map(),
+    connectionIdToName: new Map(),
+    insight: {
+      dashboardById: new Map([[sourceDashboard, {
+        name: 'Contact center',
+        sameName: 1,
+        insightWidgets: new Map([[sourceWidget, 'Queue watch']]),
+      }]]),
+      workflowById: new Map([[sourcePrerun, { name: 'Queue snapshot' }]]),
+    },
+  });
+  assertEquals(warnings, []);
+  assertEquals(shape['enabled'], false);
+  // No id of the source organization is left in the file.
+  assertEquals(shape['config'], {
+    insight: {
+      dashboardName: 'Contact center',
+      widgetTitle: 'Queue watch',
+      ...authored,
+      onceUntilResolved: { workflowName: 'Queue snapshot' },
+    },
+  });
+
+  // Push resolves the names in the target organization, then builds the body.
+  const targetDashboard = 'cccccccc-0000-4000-8000-000000000001';
+  const targetWidget = 'cccccccc-0000-4000-8000-000000000002';
+  const targetPrerun = 'cccccccc-0000-4000-8000-000000000003';
+  const resolved = insightRefsToIds(shape['config'] as Record<string, unknown>, {
+    source: { dashboardId: targetDashboard, widgetId: targetWidget },
+    workflow: { id: targetPrerun },
+  });
+  assertEquals(resolved.problems, []);
+  const payload = buildPayload({
+    ...shape,
+    type: 'insight',
+    name: 'request-backup',
+    enabled: true,
+    config: resolved.config,
+  } as TriggerFile);
+  assertEquals(payload['enabled'], false);
+  assertEquals(payload['config'], {
+    insight: {
+      dashboardId: targetDashboard,
+      widgetId: targetWidget,
+      ...authored,
+      onceUntilResolved: { workflowId: targetPrerun },
+    },
+  });
 });

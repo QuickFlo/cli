@@ -91,7 +91,7 @@ Deno.test('push carries an explicitly authored rolling range or clear', () => {
   assertEquals('defaultDateRange' in dashboardMetaBody({ name: 'Ops' }, {}), false);
 });
 
-Deno.test('Insight context selection survives native pull/push without a server authorization receipt', () => {
+Deno.test('Insight prerun and agent tools survive native pull/push without the server approval', () => {
   const displayConfig = {
     insights: {
       contextWorkflows: [{
@@ -99,6 +99,14 @@ Deno.test('Insight context selection survives native pull/push without a server 
         inputs: [],
         maxAgeSeconds: 300,
       }],
+      agentTools: [
+        { kind: 'inline', templateId: 'aaaaaaaa-0000-4000-8000-000000000004' },
+        {
+          kind: 'pack',
+          packageInstallId: 'aaaaaaaa-0000-4000-8000-000000000005',
+          filters: { onlyTags: ['read'] },
+        },
+      ],
     },
   };
   const metadata = {
@@ -130,16 +138,14 @@ Deno.test('Insight context selection survives native pull/push without a server 
   assertEquals(dashboard.widgets[0]['metadata'], metadata);
 });
 
-Deno.test('operational preflight requires matching cadence and widget enrollment', async () => {
+Deno.test('a 15 or 30 minute schedule is checked before the push: matching window, no tools, enrolled widget', async () => {
   const client = { apiUrl: 'https://fixture.invalid', accessToken: 'test', orgId: 'org' };
   const id = 'aaaaaaaa-0000-4000-8000-000000000002';
-  const widget = {
-    id,
-    chartType: 'agent-insights',
-    displayConfig: {
-      insights: { mode: 'operational', intervalMinutes: 15, dateRange: 'last 15 minutes' },
-    },
+  const insights: Record<string, unknown> = {
+    intervalMinutes: 15,
+    dateRange: 'last 15 minutes',
   };
+  const widget = { id, chartType: 'agent-insights', displayConfig: { insights } };
   const fetch = globalThis.fetch;
   try {
     let available = false;
@@ -150,9 +156,81 @@ Deno.test('operational preflight requires matching cadence and widget enrollment
     await assertRejects(() => checkOperationalSchedule(client, widget), Error, 'unavailable');
     available = true;
     await checkOperationalSchedule(client, widget);
-    widget.displayConfig.insights.intervalMinutes = 30;
+    for (
+      const tools of [
+        { agentTools: [{ kind: 'inline', templateId: 'aaaaaaaa-0000-4000-8000-000000000004' }] },
+        { contextWorkflows: [{ workflowId: 'aaaaaaaa-0000-4000-8000-000000000003', inputs: [] }] },
+        { maxFindings: 5 },
+      ]
+    ) {
+      await assertRejects(
+        () =>
+          checkOperationalSchedule(client, {
+            ...widget,
+            displayConfig: { insights: { ...insights, ...tools } },
+          }),
+        Error,
+        'no tools',
+      );
+    }
+    await assertRejects(
+      () =>
+        checkOperationalSchedule(client, {
+          ...widget,
+          displayConfig: { insights: { ...insights, refresh: 'weekly' } },
+        }),
+      Error,
+      'matching',
+    );
+    await assertRejects(
+      () => checkOperationalSchedule(client, { ...widget, id: 'new-widget' }),
+      Error,
+      'already exists',
+    );
+    insights['intervalMinutes'] = 30;
     await assertRejects(() => checkOperationalSchedule(client, widget), Error, 'matching');
+    // A daily widget is not checked, and neither is asked about.
+    globalThis.fetch = () => Promise.reject(new Error('no request expected'));
+    await checkOperationalSchedule(client, {
+      ...widget,
+      displayConfig: { insights: { dateRange: 'last 7 days', refresh: 'daily' } },
+    });
+    // An older file that names the mode and leaves the interval out is refused.
+    await assertRejects(
+      () =>
+        checkOperationalSchedule(client, {
+          ...widget,
+          displayConfig: { insights: { mode: 'operational', dateRange: 'last 15 minutes' } },
+        }),
+      Error,
+      'intervalMinutes 15 or 30',
+    );
   } finally {
     globalThis.fetch = fetch;
   }
+});
+
+Deno.test('a file that still names insights.mode is sent without it', () => {
+  const insights = { intervalMinutes: 15, dateRange: 'last 15 minutes', goal: 'Watch the queue' };
+  const widget = (config: Record<string, unknown>) => ({
+    title: 'Queue watch',
+    chartType: 'agent-insights',
+    displayConfig: { showLegend: false, insights: config },
+  });
+  const sent = {
+    title: 'Queue watch',
+    chartType: 'agent-insights',
+    displayConfig: { showLegend: false, insights },
+  };
+  assertEquals(widgetPayload(widget({ ...insights, mode: 'operational' })), sent);
+  assertEquals(widgetPayload(widget(insights)), sent);
+  // Another widget's own `mode` is not this one's to drop.
+  const table = {
+    title: 'Calls',
+    chartType: 'table',
+    dataSourceId: 'ds',
+    queryConfig: {},
+    displayConfig: { insights: { mode: 'operational' } },
+  };
+  assertEquals(widgetPayload(table)['displayConfig'], table.displayConfig);
 });

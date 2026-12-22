@@ -1,7 +1,8 @@
 /**
  * `quickflo triggers pull` command — downloads triggers (webhook, schedule,
- * event, form) from an organization and writes them as JSON files into a local
- * directory. Output shape matches what `triggers push` reads.
+ * event, form, MCP server, Insight action) from an organization and writes
+ * them as JSON files into a local directory. Output shape matches what
+ * `triggers push` reads.
  *
  * The defining difference from `workflows pull`: a trigger's parent link is
  * stored as a workflow *name* (`"workflow": "<name>"`) instead of the server's
@@ -25,10 +26,18 @@ import {
   collectMcpToolIds,
   type McpNameMaps,
   mcpToolsToNames,
-  type WorkflowNameRef,
+  nameToolWorkflows,
 } from './trigger-mcp-refs.ts';
 import { openSession } from './session.ts';
+import { fetchDashboard, fetchDashboardList } from './dashboards-refs.ts';
 import { stripInsightAuthorization } from './trigger-insight.ts';
+import {
+  collectInsightRefIds,
+  type InsightDashboardNames,
+  insightDashboardNames,
+  type InsightNameMaps,
+  insightRefsToNames,
+} from './trigger-insight-refs.ts';
 
 /**
  * Loose shape: the CLI only types the handful of fields it reads for
@@ -141,6 +150,7 @@ export function buildFileShape(
     workflowIdToName: Map<string, string>;
     connectionIdToName: Map<string, string>;
     mcp?: McpNameMaps;
+    insight?: InsightNameMaps;
   },
 ): { shape: Record<string, unknown>; warnings: string[] } {
   const out: Record<string, unknown> = {};
@@ -168,9 +178,36 @@ export function buildFileShape(
     workflowById: refMaps?.mcp?.workflowById ?? new Map(),
     packageSlugByInstallId: refMaps?.mcp?.packageSlugByInstallId ?? new Map(),
   });
-  config = named;
+  // Insight actions: name the widget by dashboard name and widget title, and
+  // the once-until-resolved workflow by name. Without the maps (a caller that
+  // did no lookups) the ids stay as they are.
+  const { config: sourced, warnings: insightWarnings } = refMaps?.insight
+    ? insightRefsToNames(named, refMaps.insight)
+    : { config: named, warnings: [] };
+  config = sourced;
   if (config !== undefined) out['config'] = config;
-  return { shape: out, warnings: [...warnings, ...toolWarnings] };
+  return { shape: out, warnings: [...warnings, ...toolWarnings, ...insightWarnings] };
+}
+
+/**
+ * Describe each dashboard the pulled Insight actions point at. A dashboard
+ * that cannot be read is left out: its actions keep their ids, with a warning.
+ */
+async function resolveInsightDashboards(
+  client: ApiClient,
+  dashboardIds: Set<string>,
+): Promise<Map<string, InsightDashboardNames>> {
+  const out = new Map<string, InsightDashboardNames>();
+  if (dashboardIds.size === 0) return out;
+  const all = await fetchDashboardList(client);
+  await Promise.all([...dashboardIds].map(async (id) => {
+    try {
+      out.set(id, insightDashboardNames(await fetchDashboard(client, id), all));
+    } catch {
+      // Not readable with this token, or deleted: reported per action on pull.
+    }
+  }));
+  return out;
 }
 
 function slugify(name: string): string {
@@ -335,13 +372,22 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
   // different workflows than the trigger's own — so we always batch-resolve.
   // An MCP server has no parent workflow; the workflows it runs are its tools.
   const referencedIds = new Set<string>();
-  let hasMcpTools = false;
+  const insightDashboardIds = new Set<string>();
+  let needsInstalls = false;
   for (const t of triggers) {
     if (t.workflowId) referencedIds.add(t.workflowId);
     for (const id of collectFormWorkflowIds(t.config)) referencedIds.add(id);
     const tools = collectMcpToolIds(t.config);
     for (const id of tools.workflowIds) referencedIds.add(id);
-    hasMcpTools ||= tools.workflowIds.length > 0 || tools.installIds.length > 0;
+    needsInstalls ||= tools.workflowIds.length > 0 || tools.installIds.length > 0;
+    if (t.type !== 'insight') continue;
+    // An action's widget, and the prerun tool its repeat rule reads.
+    const insight = collectInsightRefIds(t.config);
+    if (insight.dashboardId) insightDashboardIds.add(insight.dashboardId);
+    if (insight.workflowId) {
+      referencedIds.add(insight.workflowId);
+      needsInstalls = true; // it may come from a package, named by its slug
+    }
   }
   if (scopeWorkflow) referencedIds.add(scopeWorkflow.id);
 
@@ -351,26 +397,17 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
     for (const id of collectFormCredentialIds(t.config)) credentialIds.add(id);
   }
 
-  // The org's installs are only needed to name a server's tools.
-  const [workflowRows, connectionNames, installs] = await Promise.all([
+  // The org's installs are only needed to name a tool workflow from a package.
+  const [workflowRows, connectionNames, installs, insightDashboards] = await Promise.all([
     resolveWorkflowsById(client, referencedIds),
     resolveConnectionNames(client, credentialIds),
-    hasMcpTools ? listOrgInstalls(client) : Promise.resolve([]),
+    needsInstalls ? listOrgInstalls(client) : Promise.resolve([]),
+    resolveInsightDashboards(client, insightDashboardIds),
   ]);
   const workflowNames = new Map([...workflowRows].map(([id, wf]) => [id, wf.name]));
   const packageSlugByInstallId = new Map(installs.map((install) => [install.id, install.slug]));
-  // A tool workflow from a package is named with its package's slug. One whose
-  // install cannot be named is left out of the map, so it is not mistaken for
-  // one of the org's own workflows.
-  const toolWorkflowById = new Map<string, WorkflowNameRef>();
-  for (const [id, wf] of workflowRows) {
-    if (!wf.packageInstallId) {
-      toolWorkflowById.set(id, { name: wf.name });
-      continue;
-    }
-    const packageSlug = packageSlugByInstallId.get(wf.packageInstallId);
-    if (packageSlug) toolWorkflowById.set(id, { name: wf.name, packageSlug });
-  }
+  // A tool workflow from a package is named with its package's slug.
+  const toolWorkflowById = nameToolWorkflows(workflowRows, packageSlugByInstallId);
 
   // Provenance for package rows (only when --include-packages surfaced any).
   const installIds = triggers
@@ -419,6 +456,7 @@ export async function runTriggersPull(opts: TriggersPullOptions): Promise<void> 
       workflowIdToName: workflowNames,
       connectionIdToName: connectionNames,
       mcp: { workflowById: toolWorkflowById, packageSlugByInstallId },
+      insight: { dashboardById: insightDashboards, workflowById: toolWorkflowById },
     });
     const payload = JSON.stringify(shape, null, 2) + '\n';
 

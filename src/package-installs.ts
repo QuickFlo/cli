@@ -121,7 +121,7 @@ export function pickInstallForSlug(
 ): { id: string } | { error: string } {
   const matches = installs.filter((install) => install.slug === slug);
   if (matches.length === 0) {
-    return { error: `package "${slug}" is not installed: install it before pushing this server` };
+    return { error: `package "${slug}" is not installed in this organization` };
   }
   const direct = matches.filter((install) => !install.nested);
   const candidates = direct.length > 0 ? direct : matches;

@@ -25,9 +25,17 @@ import {
   planComputedFieldSync,
 } from './dashboards-source-fields.ts';
 import { UserError } from './errors.ts';
+import {
+  collectInsightToolIds,
+  collectUnknownToolNames,
+  type InsightToolResolution,
+  insightToolsToTargetIds,
+  readInsightToolNames,
+} from './insight-tool-refs.ts';
 import { info } from './log.ts';
 import { UUID_RE } from './refs.ts';
 import { openSession } from './session.ts';
+import { fetchKnownToolIds, fetchToolIdMaps, type ToolLookupContext } from './tool-ref-lookups.ts';
 
 interface ExportedSource {
   exportId: string;
@@ -81,6 +89,46 @@ function resolveSourceRef(
 ): DashboardDataSource | undefined {
   if (UUID_RE.test(ref)) return sources.find((s) => s.id === ref);
   return sources.find((s) => s.name === ref);
+}
+
+/**
+ * An import changes an Agent Insights widget in two ways, and the server lists
+ * each changed widget in `insightChanges`:
+ * - a report every 15 or 30 minutes comes in on a daily schedule (`scheduleWas`),
+ *   because that schedule is switched on per saved widget;
+ * - tools (prerun tools and agent tools) the importing organization does not
+ *   have are left out (`removedTools`).
+ * One line per change, for the person importing.
+ */
+export function insightChangeNotices(insightChanges: unknown): string[] {
+  if (!Array.isArray(insightChanges)) return [];
+  const notices: string[] = [];
+  for (const entry of insightChanges) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { widget, removedTools, scheduleWas } = entry as Record<string, unknown>;
+    if (typeof widget !== 'string') continue;
+    if (scheduleWas === 15 || scheduleWas === 30) {
+      notices.push(
+        `"${widget}" reported every ${scheduleWas} minutes. It was imported on a daily schedule: the faster schedule is switched on per widget.`,
+      );
+    }
+    if (typeof removedTools === 'number' && removedTools >= 1) {
+      notices.push(
+        removedTools === 1
+          ? `1 tool on "${widget}" is not in this organization and was left out. Choose a new one in the widget's settings.`
+          : `${removedTools} tools on "${widget}" are not in this organization and were left out. Choose new ones in the widget's settings.`,
+      );
+    }
+  }
+  return notices;
+}
+
+/** One line per tool this org does not have by id: what its name resolved to, or why it is left out. */
+export function describeToolResolution(resolution: InsightToolResolution): string {
+  const subject = `"${resolution.widget}" ${resolution.kind}: ${resolution.tool}`;
+  return resolution.id !== undefined
+    ? `${subject} → ${resolution.id}`
+    : `${subject} left out: ${resolution.error ?? 'not found'}`;
 }
 
 export interface DashboardsImportOptions {
@@ -188,8 +236,36 @@ export async function runDashboardsImport(
     }
   }
 
+  // An Insights widget's tools: the id if this org has it, the name the file
+  // gives it (`insightTools`) if not. The server applies the same rule, but
+  // only for the org's own workflows, so tool packs and workflows from a
+  // package are resolved here. A tool that resolves neither way is sent as
+  // written: the server leaves it out and reports it in `insightChanges`.
+  const fileWidgets: unknown[] = Array.isArray(payload.widgets) ? payload.widgets : [];
+  const lookups: ToolLookupContext = {};
+  const knownTools = await fetchKnownToolIds(client, collectInsightToolIds(fileWidgets), lookups);
+  const toolNames = readInsightToolNames(payload['insightTools']);
+  const tools = insightToolsToTargetIds(
+    fileWidgets,
+    knownTools,
+    toolNames,
+    await fetchToolIdMaps(
+      client,
+      collectUnknownToolNames(fileWidgets, knownTools, toolNames),
+      lookups,
+    ),
+  );
+  for (const resolution of tools.resolutions) {
+    info(
+      `  ${resolution.id !== undefined ? colors.dim('→') : colors.yellow('⚠')} ${
+        describeToolResolution(resolution)
+      }`,
+    );
+  }
+
   const importBody = {
     ...payload,
+    widgets: tools.widgets,
     dashboard: {
       ...payload.dashboard,
       ...(opts.name ? { name: opts.name } : {}),
@@ -207,11 +283,17 @@ export async function runDashboardsImport(
         );
       }
     }
+    // What the server would report for the tools that did not resolve.
+    const leftOut = [...tools.left].map(([widget, removedTools]) => ({ widget, removedTools }));
+    for (const notice of insightChangeNotices(leftOut)) {
+      info(`  ${colors.yellow('⚠')} ${notice}`);
+    }
     info(colors.dim('\n(dry-run) mappings resolved; not importing.'));
     if (opts.json) {
       console.log(JSON.stringify(
         {
           dataSourceMappings: mappings,
+          insightToolResolutions: tools.resolutions,
           fieldSync: syncPlans.map((p) => ({
             source: p.target.name,
             actions: p.actions.map((a) => ({ family: a.family, action: a.action, name: a.name })),
@@ -247,11 +329,15 @@ export async function runDashboardsImport(
     }
   }
 
-  const created = await apiFetch<DashboardWithWidgets>(
+  const created = await apiFetch<DashboardWithWidgets & { insightChanges?: unknown }>(
     client,
     '/dashboards/import',
     { method: 'POST', body: JSON.stringify(importBody) },
   );
+  // stderr, so `-j` output stays the server's response, `insightChanges` included.
+  for (const notice of insightChangeNotices(created.insightChanges)) {
+    info(`  ${colors.yellow('⚠')} ${notice}`);
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(

@@ -1906,7 +1906,7 @@ const triggersList = new Command()
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
   .option('-w, --workflow <ref:string>', 'Scope to one workflow (UUID, SUID, or name)')
-  .option('--widget <id:string>', 'List Insight responses for this Agent Insights widget UUID')
+  .option('--widget <id:string>', 'List the actions on this Agent Insights widget (UUID)')
   .option('--by <kind:by>', 'Force workflow lookup mode (only with --workflow)')
   .option('--where <expr:string>', 'Filter expression <field>:<op>:<value>. Repeatable.', {
     collect: true,
@@ -1932,7 +1932,7 @@ const triggersList = new Command()
 
 const triggersInsightInputs = new Command()
   .description(
-    'Discover workflow input paths and supported policies for an Insight response (JSON).',
+    'List the input paths of a workflow, and their limits, for an Agent Insights action (JSON).',
   )
   .type('by', byType)
   .arguments('<workflow:string>')
@@ -1961,9 +1961,20 @@ const insightReview = new Command()
   .arguments('<widget:string> <report:string> <proposal:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
+  .option(
+    '--retry-of <activityId:string>',
+    'Review running a failed run again: its id from insight-activity. Adds `values`, what that run was sent.',
+  )
   .option('-j, --json', 'Emit JSON', { default: true })
   .action(async (opts, widgetId, reportId, proposalId) =>
-    await runInsightReview({ widgetId, reportId, proposalId, orgId: opts.org, apiUrl: opts.apiUrl })
+    await runInsightReview({
+      widgetId,
+      reportId,
+      proposalId,
+      orgId: opts.org,
+      apiUrl: opts.apiUrl,
+      retryOf: opts.retryOf,
+    })
   );
 
 const insightConfirm = new Command()
@@ -1980,6 +1991,10 @@ const insightConfirm = new Command()
   .option('--input-file <path:file>', 'Read approved inputs from a JSON file')
   .option('--input-stdin', 'Read approved inputs from stdin (requires explicit --yes)')
   .option('--yes', 'Explicitly record human approval of the reviewed proposal and inputs')
+  .option(
+    '--retry-of <activityId:string>',
+    'Run a failed run again: its id from insight-activity. Starts from the values that run was sent.',
+  )
   .option('-j, --json', 'Emit JSON', { default: true })
   .action(async (opts, widgetId, reportId, proposalId) =>
     await runInsightConfirm({
@@ -1992,11 +2007,14 @@ const insightConfirm = new Command()
       inputFile: opts.inputFile,
       inputStdin: opts.inputStdin,
       yes: opts.yes,
+      retryOf: opts.retryOf,
     })
   );
 
 const insightActivity = new Command()
-  .description('Read recent Insight response decisions and permitted execution IDs for a widget.')
+  .description(
+    'Read recent action runs on an Agent Insights widget: id, status, inputs and result.',
+  )
   .arguments('<widget:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
@@ -2007,7 +2025,7 @@ const insightActivity = new Command()
 
 const insightContextStatus = new Command()
   .description(
-    'Read the scheduled context-workflow authorization status (dashboard admin). Authorization changes require the UI.',
+    'Read whether the tools on an Agent Insights widget are approved (dashboard admin). An administrator approves them by saving the widget in the app.',
   )
   .arguments('<widget:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
@@ -2018,7 +2036,9 @@ const insightContextStatus = new Command()
   );
 
 const insightSettings = new Command()
-  .description('Read report pricing and operational schedule availability for this widget.')
+  .description(
+    'Read the report price and whether this widget can use a 15 or 30 minute schedule.',
+  )
   .arguments('<widget:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
@@ -2170,7 +2190,7 @@ const triggersEnable = new Command()
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
   .option('-w, --workflow <ref:string>', 'Scope name lookup to one workflow (disambiguator)')
   .option('--by <kind:by>', 'Force workflow lookup mode (only with --workflow)')
-  .option('--yes', 'Explicit human approval for an automatic Insight response')
+  .option('--yes', 'Explicit human approval for an Automatic action')
   .action(async (opts, ref) => {
     await runTriggersEnable({
       ref,
@@ -2249,7 +2269,7 @@ const triggersDuplicate = new Command()
 
 const triggersPull = new Command()
   .description(
-    'Download triggers to a local directory. Each file links its workflow by name, and an MCP server its tools by name (round-trips with `triggers push`).',
+    'Download triggers to a local directory. Each file links its workflow by name, an MCP server its tools by name, and an Insight action its dashboard and widget by name (round-trips with `triggers push`).',
   )
   .type('by', byType)
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
@@ -2303,7 +2323,7 @@ const triggersPull = new Command()
 
 const triggersPush = new Command()
   .description(
-    'Bulk upsert triggers from a directory, associating each with its workflow by name (an MCP server: its tools by name). Push workflows first.',
+    'Bulk upsert triggers from a directory, associating each with its workflow by name (an MCP server: its tools by name; an Insight action: its dashboard and widget by name). Push workflows first.',
   )
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')
   .option('--api-url <url:string>', 'Override API base URL (or set QF_API_URL)')
@@ -2669,7 +2689,9 @@ const dashboardsPush = orgOpt(new Command())
   });
 
 const dashboardsExport = orgOpt(new Command())
-  .description('Export a dashboard to the portable (cross-org) JSON format.')
+  .description(
+    'Export a dashboard to the portable (cross-org) JSON format. Agent Insights tools keep their ids and are named in `insightTools`.',
+  )
   .arguments('<ref:string>')
   .option('--out <path:file>', 'Write to a file instead of stdout')
   .action(async (opts, ref) => {
@@ -2682,13 +2704,17 @@ const dashboardsExport = orgOpt(new Command())
   });
 
 const dashboardsImport = orgOpt(new Command())
-  .description('Import a portable dashboard export into this org (auto-maps sources by name).')
+  .description(
+    'Import a portable dashboard export into this org (auto-maps sources by name; an Agent Insights tool keeps its id if this org has it, and is matched by name if not).',
+  )
   .option('-f, --file <path:file>', 'Portable export JSON file', { required: true })
   .option('--name <name:string>', 'Override the imported dashboard name')
   .option('--map <pair:string>', 'Map a source: <exportId|name>=<source-ref>. Repeatable.', {
     collect: true,
   })
-  .option('--dry-run', 'Resolve mappings without importing', { default: false })
+  .option('--dry-run', 'Resolve source mappings and Insights tool names without importing', {
+    default: false,
+  })
   .option(
     '--no-sync-fields',
     'Skip reconciling calculated fields / window dimensions onto mapped sources',

@@ -416,43 +416,50 @@ quickflo triggers push -d ./triggers --dry-run
 quickflo triggers push -d ./triggers
 ```
 
-### Insight responses
+### Agent Insights actions
+
+An action is a trigger of type `insight`. It lets a finding on an Agent Insights widget start a workflow.
 
 ```bash
-quickflo triggers insight-inputs 'Request backup' -j       # discover input paths and policies
-quickflo triggers list --widget <widget-uuid> -j           # responses configured on an Insight widget
-quickflo triggers list --where type:eq:insight -j           # all Insight responses
+quickflo triggers insight-inputs 'Request backup' -j       # the workflow's input paths and their limits
+quickflo triggers list --widget <widget-uuid> -j           # the actions on a widget
+quickflo triggers list --where type:eq:insight -j          # every action in the organization
 quickflo triggers create -w 'Request backup' --type insight --from-file request-backup.json
-quickflo triggers enable request-backup                    # explicit activation after reviewing config
+quickflo triggers enable request-backup                    # turn a Requires approval action on
 quickflo triggers disable request-backup
 ```
 
-Confirm and Automatic are available modes. Insight creates and file pushes are disabled by default and strip server authorization receipts. Automatic config updates always save disabled and require a separate human-reviewed activation. For Confirm, `--enabled true` may be supplied explicitly. Automatic activation requires a signed-in dashboard and workflow administrator user session; ordinary personal access tokens cannot grant automatic execution authority. See [the dashboard authoring guide](skill/building-dashboards.md#agent-insights-and-confirmed-responses) for the complete widget and configuration example, including rolling analysis windows. Cross-organization pushes require the destination's dashboard and widget UUIDs.
-
-For automatic responses, set `config.insight.mode` to `"automatic"`. Omit `cooldownMinutes` for Every evaluation, or use a positive minute duration such as `60` for a per-subject cooldown. Keep AI-suggested values bounded, with no Ask user fields or approval-required targets. Save disabled, review the exact source, target and policy, then have the human activate through the dashboard UI or `triggers enable <ref> --yes` with a signed-in user JWT. Never use AI judgment to activate an automatic response.
-
-```bash
-quickflo triggers insight-automations <widget-uuid> -j
-quickflo triggers insight-pause-automations <widget-uuid>
-quickflo triggers insight-resume-automations <widget-uuid>
-```
-
-These operations affect automatically triggered responses on one widget, while scheduled analysis and eligible confirmations continue. Pause does not stop already-running work. Resume preserves disabled individual triggers and existing cooldowns, and does not replay missed opportunities. A human explicitly approves the mutation (non-interactive calls require `--yes`). User-only operations require the signed-in administrator UI or an authorized user JWT; a PAT can inspect permitted state and author disabled configurations, but cannot activate automatic execution. The API enforces the actual identity kind and permissions.
-
-Review one current finding's proposed workflow response, then confirm it only after an operator approves the subject and inputs:
+`config.insight.mode` is `"confirm"` (Requires approval: a person approves each run) or `"automatic"` (Automatic: scheduled reports start the workflow). An action is saved turned off by `triggers create` and `triggers push`, and an approval is never read from a file. Turning an Automatic action on needs a signed-in dashboard and workflow administrator in the app: the server refuses a personal access token. See [the dashboard authoring guide](skill/building-dashboards.md#agent-insights-and-actions) for the widget settings, tools, every action field and a complete example.
 
 ```bash
 quickflo triggers insight-proposals <widget-uuid> -j
 quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> -j
 quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --input-file approved-inputs.json
 quickflo triggers insight-activity <widget-uuid> -j
-quickflo triggers insight-context-status <widget-uuid> -j
-quickflo triggers insight-settings <widget-uuid> -j
 ```
 
-The review returns the permitted input schema, fixed values that can be shown, model suggestions, rationale, subject and expiry. Confirmation merges the supplied JSON object's dynamic values into suggestions and sends one explicit confirmation to the server. Use `--input`, `--input-file` or `--input-stdin`, one at a time. Fixed values remain server-owned. A terminal asks for a human confirmation. Non-interactive invocations require `--yes`, which is reserved for an operator's explicit approval of that exact proposal and inputs. An AI agent may inspect or prepare inputs for the operator, but must never approve a response. Automatic proposals cannot be manually confirmed. Expired, superseded, disabled or inaccessible proposals are refused by the server; the response activity contains permitted execution IDs for further inspection. Context workflow authorization is managed in the dashboard UI.
+`insight-review` returns the input schema, the fixed values, the suggestions and the expiry, and starts nothing. `insight-confirm` reads the review again, merges the JSON object from `--input`, `--input-file` or `--input-stdin` over the suggestions, asks for a yes at the terminal and starts the workflow. Without a terminal it needs `--yes`, which is for a person's approval of that proposal and those inputs. An AI agent may prepare the inputs but must not approve. Only Requires approval actions can be approved this way.
 
-Pulled files associate workflows by name, so they push into any org with matching workflows. Insight trigger source dashboard and widget UUIDs are organization-specific and must be updated before cross-org push. A trigger names its workflow in
+To run a failed action again, pass its id from `insight-activity`:
+
+```bash
+quickflo triggers insight-review <widget-uuid> <report-uuid> <proposal-uuid> --retry-of <activity-id> -j
+quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --retry-of <activity-id>
+```
+
+This works only for the latest run of that suggestion and only after it failed. The review also returns `values`, what the failed run was sent, and the confirmation starts from them.
+
+```bash
+quickflo triggers insight-settings <widget-uuid> -j            # report price, and whether a 15 or 30 minute schedule is available
+quickflo triggers insight-context-status <widget-uuid> -j      # are the widget's tools approved
+quickflo triggers insight-automations <widget-uuid> -j         # are Automatic actions paused on this widget
+quickflo triggers insight-pause-automations <widget-uuid>      # signed-in administrator only
+quickflo triggers insight-resume-automations <widget-uuid>
+```
+
+A widget's tools are approved when a signed-in dashboard and workflow administrator saves the widget's settings in the app. There is no CLI command for it, and a push or import never approves.
+
+Pulled files associate workflows by name, so they push into any org with matching workflows. An action also names its widget (`dashboardName` and `widgetTitle` in `config.insight`) and its `onceUntilResolved` workflow by name, and push resolves them in the target org. A file that carries `dashboardId` and `widgetId` is sent as written. A trigger names its workflow in
 `"workflow"`. An MCP server is attached to no workflow, so its file has none;
 it names what it runs in `config.mcp.tools`:
 
@@ -574,7 +581,23 @@ and must already exist; `--create-missing-sources` recreates embedded defs.
 
 `export`/`import` are the cross-org loop: real source ids and their `ds_<uuid>`
 query aliases are rewritten to stable export ids, and `import` maps them back
-onto this org's sources by name (override per source with `--map`). With
+onto this org's sources by name (override per source with `--map`).
+
+An Agent Insights widget's tools keep their ids in the file, and a top-level
+`insightTools` list names each one: `{id, name}` for a workflow, plus
+`packageSlug` for a workflow from an installed package, and `{id, packageSlug}`
+for a tool pack. On import each tool uses its id if the target org has it, and
+its name if not. A tool that resolves neither way is left out and reported on
+stderr, and the widget is still imported. The same file imports through the
+app's import dialog, where tool packs and workflows from a package are matched
+by id only. A widget that reported every 15 or 30 minutes is imported on a
+daily schedule. With `-j`, `insightChanges` lists both per widget:
+`{widget, removedTools, scheduleWas}`. Importing never approves tools: an
+administrator saves the widget's settings in the app. The full move, workflows
+and actions included, is a recipe in
+[the dashboard authoring guide](skill/building-dashboards.md#move-an-agent-insights-widget-to-another-organization).
+
+With
 `--source`, bare `--measure`/`--dimension` field names on `query` are
 auto-prefixed with that source's alias; refs that already carry a `ds_…` prefix
 pass through, so multi-source/join queries work too.

@@ -57,7 +57,7 @@ async function toggleTrigger(
     if (automatic) {
       const config = insightConfig(existing['config']);
       await requireInsightHumanApproval(
-        `Enable automatic Insight response ${
+        `Turn on Automatic action ${
           JSON.stringify(config?.['label'] ?? args.ref)
         } for ${org.name} (${org.id})? Future eligible scheduled evaluations may run the configured workflow. Signed-in user authorization is required.`,
         args.yes,

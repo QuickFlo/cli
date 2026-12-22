@@ -1,10 +1,19 @@
-/** Insight responses refer to a specific installed widget. Authorization belongs to the server. */
+/** An Insight action belongs to one Agent Insights widget. Authorization belongs to the server. */
 import { type ApiClient, apiFetch } from './api.ts';
 import { ApiError, UserError } from './errors.ts';
 import { isStdinTTY } from './tty.ts';
-import { fetchDashboard, isAgentInsightsWidget } from './dashboards-refs.ts';
+import { fetchDashboard, fetchDashboardList, isAgentInsightsWidget } from './dashboards-refs.ts';
 import { type Lookup, UUID_RE } from './refs.ts';
 import { openSession } from './session.ts';
+import { fetchToolIdMaps, type ToolLookupContext } from './tool-ref-lookups.ts';
+import {
+  collectInsightRefNames,
+  type InsightIdMaps,
+  insightRefsToIds,
+  pickDashboardByName,
+  pickInsightWidgetByTitle,
+} from './trigger-insight-refs.ts';
+import { workflowRefKey } from './trigger-mcp-refs.ts';
 import { resolveWorkflowRef } from './workflow-refs.ts';
 
 export function insightConfig(config: unknown): Record<string, unknown> | undefined {
@@ -24,13 +33,50 @@ export function stripInsightAuthorization(
   return out;
 }
 
+/**
+ * Resolve an action file's names to this org's ids: the widget, written as
+ * `dashboardName` + `widgetTitle`, and `onceUntilResolved.workflowName`. Hard:
+ * a name without exactly one match throws, so an action is never attached to a
+ * guessed widget. A file that carries ids comes back unchanged. (Pure rewrite
+ * lives in trigger-insight-refs.ts; this does the lookups it needs.)
+ */
+export async function resolveInsightRefs(
+  client: ApiClient,
+  config: unknown,
+  ctx: ToolLookupContext = {},
+): Promise<Record<string, unknown> | undefined> {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined;
+  const authored = config as Record<string, unknown>;
+  const names = collectInsightRefNames(authored);
+  const maps: InsightIdMaps = {};
+  if (names.dashboardName && names.widgetTitle) {
+    const dashboard = pickDashboardByName(await fetchDashboardList(client), names.dashboardName);
+    maps.source = 'error' in dashboard
+      ? dashboard
+      : pickInsightWidgetByTitle(await fetchDashboard(client, dashboard.id), names.widgetTitle);
+  }
+  if (names.workflow) {
+    const { workflowByKey } = await fetchToolIdMaps(
+      client,
+      { workflows: [names.workflow], packageSlugs: [] },
+      ctx,
+    );
+    maps.workflow = workflowByKey.get(workflowRefKey(names.workflow));
+  }
+  const { config: resolved, problems } = insightRefsToIds(authored, maps);
+  if (problems.length > 0) throw new UserError(problems.join('; '));
+  return resolved;
+}
+
 /** Fail before making a write when a requested source is missing or ambiguous. */
 export async function validateInsightSource(client: ApiClient, config: unknown): Promise<void> {
   const insight = insightConfig(config);
   if (
     insight?.['mode'] !== undefined && !['confirm', 'automatic'].includes(String(insight['mode']))
   ) {
-    throw new UserError('Insight response mode must be confirm or automatic.');
+    throw new UserError(
+      'An Insight action mode is confirm (Requires approval) or automatic (Automatic).',
+    );
   }
   if (insight?.['mode'] !== 'automatic' && insight?.['cooldownMinutes'] !== undefined) {
     throw new UserError('Cooldown is available only in automatic mode.');
@@ -45,7 +91,7 @@ export async function validateInsightSource(client: ApiClient, config: unknown):
       typeof evaluator !== 'string' || !UUID_RE.test(evaluator))
   ) {
     throw new UserError(
-      'Once until resolved requires automatic mode and an evaluator workflow UUID without cooldown.',
+      'onceUntilResolved requires automatic mode, the workflow UUID of a prerun tool on the widget, and no cooldownMinutes.',
     );
   }
   const dashboardId = insight?.['dashboardId'];
@@ -54,7 +100,9 @@ export async function validateInsightSource(client: ApiClient, config: unknown):
     typeof dashboardId !== 'string' || !UUID_RE.test(dashboardId) ||
     typeof widgetId !== 'string' || !UUID_RE.test(widgetId)
   ) {
-    throw new Error('Insight triggers require dashboardId and widgetId UUIDs in config.insight.');
+    throw new Error(
+      "Insight triggers name their widget in config.insight: 'dashboardName' and 'widgetTitle', or 'dashboardId' and 'widgetId' UUIDs.",
+    );
   }
   const dashboard = await fetchDashboard(client, dashboardId);
   if (dashboard.organizationId && dashboard.organizationId !== client.orgId) {
@@ -65,14 +113,16 @@ export async function validateInsightSource(client: ApiClient, config: unknown):
   );
   if (!source) {
     throw new Error(
-      'The Insight widget was not found on this dashboard. Use the target organization’s widget UUID.',
+      "The Insight widget was not found on this dashboard. Write 'dashboardName' and 'widgetTitle', or this organization's widget UUID.",
     );
   }
   if (repeat !== undefined) {
     const cfg = source.displayConfig?.['insights'] as Record<string, unknown> | undefined;
     const choices = cfg?.['contextWorkflows'];
     if (!Array.isArray(choices) || !choices.some((entry) => entry?.workflowId === evaluator)) {
-      throw new UserError('Select the evaluator as a context workflow on this widget first.');
+      throw new UserError(
+        'Add the onceUntilResolved workflow as a prerun tool (contextWorkflows) on this widget first.',
+      );
     }
   }
 }
@@ -88,7 +138,9 @@ export function checkInsightActivation(config: unknown, approvedAutomatic = fals
     (insight['mode'] !== undefined && insight['mode'] !== 'confirm' &&
       insight['mode'] !== 'automatic')
   ) {
-    throw new UserError('Insight response mode must be confirm or automatic.');
+    throw new UserError(
+      'An Insight action mode is confirm (Requires approval) or automatic (Automatic).',
+    );
   }
   if (isAutomaticInsight(config) && !approvedAutomatic) {
     throw new UserError(

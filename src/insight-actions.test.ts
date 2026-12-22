@@ -52,19 +52,22 @@ const review: InsightReview = {
   expiresAt,
 };
 
+type Call = { path: string; method: string; search?: string; body?: unknown };
+
 async function withApi(
-  fn: (calls: Array<{ path: string; method: string; body?: unknown }>) => Promise<void>,
+  fn: (calls: Call[]) => Promise<void>,
   opts: { unavailable?: boolean; review?: InsightReview; automatic?: boolean } = {},
 ): Promise<void> {
   const original = globalThis.fetch;
-  const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+  const calls: Call[] = [];
   try {
     globalThis.fetch = (input, init) => {
-      const path = new URL(String(input)).pathname;
+      const { pathname: path, search } = new URL(String(input));
       const method = init?.method ?? 'GET';
       calls.push({
         path,
         method,
+        ...(search ? { search } : {}),
         ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
       });
       if (path.endsWith('/automations')) {
@@ -166,6 +169,58 @@ Deno.test('explicit confirmation merges partial nested suggestions but never sen
     UserError,
     'not offered',
   );
+});
+
+Deno.test('run again names the failed run on review and confirm, and starts from what it was sent', async () => {
+  const retryOf = 'aaaaaaaa-0000-4000-8000-000000000009';
+  const proposal =
+    `/triggers/insight/widget/${ref.widgetId}/proposals/${ref.reportId}/${ref.proposalId}`;
+  const sent = { staffing: { count: 4, duration: 30 }, coveringTeam: 'service' };
+  await withApi(async (calls) => {
+    const reviewed = await fetchInsightReview(client, ref, () => before, retryOf);
+    assertEquals(reviewed.review.values, sent);
+    assertEquals(calls.at(-1), { path: proposal, method: 'GET', search: `?retryOf=${retryOf}` });
+    await confirmInsightProposal(client, ref, { staffing: { count: 5 } }, {
+      yes: true,
+      isTerminal: false,
+      retryOf,
+      approve: () => {
+        throw new Error('unexpected prompt');
+      },
+      now: () => before,
+    });
+    assertEquals(calls.at(-2), { path: proposal, method: 'GET', search: `?retryOf=${retryOf}` });
+    assertEquals(calls.at(-1), {
+      path: `${proposal}/confirm`,
+      method: 'POST',
+      body: {
+        inputs: { staffing: { count: 5, duration: 30 }, coveringTeam: 'service' },
+        retryOf,
+      },
+    });
+  }, { review: { ...review, values: sent } });
+  // The server omits `values` when nothing can be restored: suggestions are the start.
+  assertEquals(buildInsightConfirmationInputs(review, {}), review.suggestions);
+  await withApi(async (calls) => {
+    await assertRejects(
+      () => fetchInsightReview(client, ref, () => before, 'latest'),
+      UserError,
+      '--retry-of requires a UUID',
+    );
+    await assertRejects(
+      () =>
+        confirmInsightProposal(client, ref, {}, {
+          yes: true,
+          isTerminal: false,
+          retryOf: '../activity',
+          approve: () => Promise.resolve(true),
+          now: () => before,
+        }),
+      UserError,
+      '--retry-of requires a UUID',
+    );
+    assertEquals(calls, []);
+  });
 });
 
 Deno.test('noninteractive implicit confirmation, decline, expired review and revoked report never submit', async () => {

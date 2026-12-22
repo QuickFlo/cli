@@ -169,6 +169,9 @@ For a permitted collection deletion, create a file with only `key`, `packageVers
 
 Definitions are pinned to the installed package version; values live in the installer's data store. Publishing a new version alone does not change an installed schema or migrate existing values. Preserve customer values during routine settings edits; schema evolution and any explicit reseeding/repair are separate decisions.
 
-## Package an Insight response
+## Package an Agent Insights widget and its actions
 
-Include its dashboard, target workflow and every selected context, investigation and recovery workflow in the same package. Keep the original widget identity across upgrades. Review any missing mappings before installing. Installed responses start disabled, and authorization belongs to the destination organization. A human reviews the source, permissions, limits and workflow before activating each response. A copied widget does not inherit faster schedule enrollment.
+- An action (a trigger of type `insight`) can be packaged only with its dashboard and Agent Insights widget in the same package. Publishing fails otherwise and names the trigger.
+- Every prerun tool workflow and every agent tool workflow on the widget must be in the same package. A packaged widget cannot offer a tool pack as an agent tool: list the pack's workflows in this package instead.
+- A 15 or 30 minute schedule is not packaged. The installed widget reports on a daily schedule, and the faster schedule is switched on per installed widget.
+- Installed actions start turned off, with no approval carried over. In the installing organization a signed-in dashboard and workflow administrator saves the widget's settings once to approve its tools, then turns each action on.

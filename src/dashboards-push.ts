@@ -63,14 +63,19 @@ async function readDir(dir: string): Promise<string[]> {
 }
 
 export function widgetPayload(w: Record<string, unknown>): Record<string, unknown> {
-  const displayConfig = w['displayConfig'] !== undefined
-    ? { displayConfig: w['displayConfig'] }
-    : {};
   // `pull` writes an Agent Insights widget with `dataSourceId: null` and an
   // empty `queryConfig`; sending either back fails the whole push.
   if (isAgentInsightsWidget(w)) {
-    return { title: w['title'], chartType: w['chartType'], ...displayConfig };
+    const authored = withoutLegacyInsightMode(w['displayConfig']);
+    return {
+      title: w['title'],
+      chartType: w['chartType'],
+      ...(authored !== undefined ? { displayConfig: authored } : {}),
+    };
   }
+  const displayConfig = w['displayConfig'] !== undefined
+    ? { displayConfig: w['displayConfig'] }
+    : {};
   return {
     title: w['title'],
     chartType: w['chartType'],
@@ -252,7 +257,31 @@ function remapLayout(
   });
 }
 
-/** Check enrollment before any dashboard, widget or data source mutation. */
+/**
+ * Files written before `intervalMinutes` was the only marker of a report
+ * every 15 or 30 minutes also carry `insights.mode`. It is not part of the
+ * config any more, so it is left out of what is sent.
+ */
+function withoutLegacyInsightMode(displayConfig: unknown): unknown {
+  if (typeof displayConfig !== 'object' || displayConfig === null) return displayConfig;
+  const insights = (displayConfig as Record<string, unknown>)['insights'];
+  if (typeof insights !== 'object' || insights === null || !('mode' in insights)) {
+    return displayConfig;
+  }
+  const { mode: _mode, ...config } = insights as Record<string, unknown>;
+  return { ...displayConfig, insights: config };
+}
+
+function hasEntries(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0;
+}
+
+/**
+ * A widget reports every 15 or 30 minutes when its config sets
+ * `intervalMinutes`. Check the server's rules for it, and that the widget is
+ * enrolled, before any dashboard, widget or data source mutation: a push is
+ * not one transaction, so a refusal part way through leaves it half applied.
+ */
 export async function checkOperationalSchedule(
   client: ApiClient,
   widget: Record<string, unknown>,
@@ -261,19 +290,34 @@ export async function checkOperationalSchedule(
   const config = (widget['displayConfig'] as Record<string, unknown> | undefined)?.['insights'] as
     | Record<string, unknown>
     | undefined;
-  if (config?.['mode'] !== 'operational') return;
+  // An older file may say `mode: "operational"` and leave the interval out.
+  if (config?.['intervalMinutes'] === undefined && config?.['mode'] !== 'operational') return;
   const minutes = config['intervalMinutes'];
+  const refresh = config['refresh'];
   if (
     (minutes !== 15 && minutes !== 30) || config['dateRange'] !== `last ${minutes} minutes` ||
-    config['cron']
+    config['cron'] || (refresh !== undefined && refresh !== 'daily')
   ) {
     throw new UserError(
-      'Choose 15 or 30 operational minutes, a matching rolling dateRange and no cron.',
+      'A report every 15 or 30 minutes needs intervalMinutes 15 or 30, the matching dateRange ("last 15 minutes" or "last 30 minutes"), refresh "daily" and no cron.',
+    );
+  }
+  const goal = config['goal'];
+  const maxFindings = config['maxFindings'];
+  if (
+    (typeof goal === 'string' && goal.length > 4000) ||
+    (typeof maxFindings === 'number' && maxFindings > 3) ||
+    hasEntries(config['contextWorkflows']) || hasEntries(config['agentTools'])
+  ) {
+    throw new UserError(
+      'A report every 15 or 30 minutes allows a goal of 4,000 characters, maxFindings 3 and no tools (contextWorkflows, agentTools).',
     );
   }
   const id = widget['id'];
   if (typeof id !== 'string' || !UUID_RE.test(id)) {
-    throw new UserError('Operational scheduling requires an existing enrolled widget.');
+    throw new UserError(
+      'A 15 or 30 minute schedule can be set only on a widget that already exists. Push it on a daily schedule first.',
+    );
   }
   const settings = await apiFetch<{ operationalAvailable?: boolean }>(
     client,
@@ -281,7 +325,7 @@ export async function checkOperationalSchedule(
   );
   if (!settings.operationalAvailable) {
     throw new UserError(
-      'Operational scheduling is unavailable for this widget. Keep briefing mode.',
+      'A 15 or 30 minute schedule is unavailable for this widget. Keep a daily, weekly or custom schedule.',
     );
   }
 }
