@@ -139,10 +139,9 @@ The faster schedule is switched on per saved widget on the QuickFlo side: it can
 1. The widget already exists and `insight-settings` shows `operationalAvailable: true`. A new widget cannot be created with it: push the widget on a daily schedule first.
 2. `dateRange` matches the interval: `last 15 minutes` or `last 30 minutes`.
 3. `refresh` is `daily` or left out, and there is no `cron`.
-4. `goal` is 4,000 characters or less.
-5. `maxFindings` is `3` or left out.
-6. The widget has no tools: no `contextWorkflows` and no `agentTools`.
-7. The dashboard has one or two data widgets.
+4. `maxFindings` is `3` or left out.
+5. The widget has no tools: no `contextWorkflows` and no `agentTools`.
+6. The dashboard has one or two data widgets.
 
 `dashboards push` checks conditions 1 to 6 before it sends anything. The price per published report is the same on every schedule, so show the owner `creditsPerReport` times up to 96 reports a day (15 minutes) or 48 (30 minutes) before making the change.
 

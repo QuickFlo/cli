@@ -302,15 +302,13 @@ export async function checkOperationalSchedule(
       'A report every 15 or 30 minutes needs intervalMinutes 15 or 30, the matching dateRange ("last 15 minutes" or "last 30 minutes"), refresh "daily" and no cron.',
     );
   }
-  const goal = config['goal'];
   const maxFindings = config['maxFindings'];
   if (
-    (typeof goal === 'string' && goal.length > 4000) ||
     (typeof maxFindings === 'number' && maxFindings > 3) ||
     hasEntries(config['contextWorkflows']) || hasEntries(config['agentTools'])
   ) {
     throw new UserError(
-      'A report every 15 or 30 minutes allows a goal of 4,000 characters, maxFindings 3 and no tools (contextWorkflows, agentTools).',
+      'A report every 15 or 30 minutes allows maxFindings 3 and no tools (contextWorkflows, agentTools).',
     );
   }
   const id = widget['id'];
