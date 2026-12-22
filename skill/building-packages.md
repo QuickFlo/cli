@@ -173,5 +173,5 @@ Definitions are pinned to the installed package version; values live in the inst
 
 - An action (a trigger of type `insight`) can be packaged only with its dashboard and Agent Insights widget in the same package. Publishing fails otherwise and names the trigger.
 - Every prerun tool workflow and every agent tool workflow on the widget must be in the same package. A packaged widget cannot offer a tool pack as an agent tool: list the pack's workflows in this package instead.
-- A 15 or 30 minute schedule is packaged as written, so the installed widget starts on it: 96 or 48 reports a day at the installing organization's report price. Say so in the package's description. The packaged dashboard needs one or two data widgets for that schedule.
+- A 15 or 30 minute schedule is packaged as written, so the installed widget starts on it: 96 or 48 reports a day at the installing organization's report price. Say so in the package's description.
 - Installed actions start turned off, with no approval carried over. In the installing organization a signed-in dashboard and workflow administrator saves the widget's settings once to approve its tools, then turns each action on.

@@ -92,6 +92,8 @@ There is no house rule to infer from, so pattern-matching on a name you have see
 
 Widget reconcile on `push` is by `id`: a **UUID** `id` updates that widget in place; any **non-UUID** id (e.g. `"conversion-card"`) creates a new one and wires it into the layout. Widgets removed from the file are deleted. Referenced data sources must already exist.
 
+A layout item with `"hidden": true` keeps its widget off the page. The widget still exists, keeps its place for when it is shown again, and is still read by an Agent Insights widget on the dashboard. Use it for supporting charts that should feed a report without being on screen.
+
 ## Agent Insights and actions
 
 An Agent Insights widget reads the dashboard's data widgets on a schedule and publishes a report of findings. It has no data source and no query of its own: the server refuses `dataSourceId` or `queryConfig` on it. Add it to the dashboard file's `widgets`, put its `id` in `layout`, then check and push the dashboard as usual. `dashboards check` checks data widgets only: the server checks the Insights settings when the dashboard is saved.
@@ -122,7 +124,7 @@ A full-width report uses `w: 12, h: 9` in the layout.
 | `goal` | Required. What the report should look for, up to 30,000 characters. |
 | `dateRange` | Required. The period each report covers, in the dashboard date range format: `today`, `yesterday`, `last 7 days`, `last 30 minutes`. |
 | `refresh` | `daily` (default), `weekly` or `custom`. Daily and weekly reports run at the time of day, and weekday, the widget was created, read in `timezone`. |
-| `cron` | Required when `refresh` is `custom`, ignored otherwise. Five fields, with a single number from 0 to 59 in the minute field, so at most once an hour. |
+| `cron` | Required when `refresh` is `custom`. Optional with `intervalMinutes`, where it names the hours and days (see below). Ignored otherwise. Five fields, with a single number from 0 to 59 in the minute field, so at most once an hour. |
 | `timezone` | IANA name. Default `UTC`. |
 | `maxFindings` | `3`, `5` or `10`. Default `5`. |
 | `contextWorkflows` | Prerun tools. See Tools. |
@@ -134,19 +136,29 @@ A full-width report uses `w: 12, h: 9` in the layout.
 
 ### A report every 15 or 30 minutes
 
-Any Agent Insights widget can use this schedule, a new one included. It is written as `"intervalMinutes": 15` or `30` and nothing else: leave `intervalMinutes` out for every other schedule. The server accepts it only when all of these hold:
+Any Agent Insights widget can use this schedule, a new one included. It is written as `"intervalMinutes": 15` or `30`, with `refresh` set to `daily` or left out. Leave `intervalMinutes` out for every other schedule.
 
-1. `dateRange` matches the interval: `last 15 minutes` or `last 30 minutes`.
-2. `refresh` is `daily` or left out, and there is no `cron`.
-3. `maxFindings` is `3` or left out.
-4. The widget has no tools: no `contextWorkflows` and no `agentTools`.
-5. The dashboard has one or two data widgets.
+To run only in certain hours and days, add `cron`: a five-field expression whose minute field is the interval (`*/15` or `*/30`), read in the widget's `timezone`. Leave `cron` out to run all day, every day.
 
-`dashboards push` checks all five against the file before it sends anything, and saves the widget after the dashboard's data widgets.
+```json
+{
+  "intervalMinutes": 15,
+  "dateRange": "last 7 days",
+  "refresh": "daily",
+  "cron": "*/15 9-16 * * 1-5",
+  "timezone": "America/New_York"
+}
+```
 
-The price per published report is the same on every schedule, so this one costs `creditsPerReport` times 96 reports a day (15 minutes) or 48 (30 minutes): 288 or 144 credits a day at a price of 3. Tell the owner that figure before making the change.
+That is every 15 minutes from 9:00 to 4:45pm, Monday to Friday, New York time: 160 reports a week in place of 672.
 
-Each report reads only the minutes that just ended and is a short summary with up to three findings. QuickFlo runs a limited number of these at once across all organizations, so at busy times a report can arrive late, and an interval missed while waiting is not made up.
+`dashboards push` checks how the schedule is written against the file before it sends anything.
+
+The price per published report is the same on every schedule, so running all day this one costs `creditsPerReport` times 96 reports a day (15 minutes) or 48 (30 minutes): 288 or 144 credits a day at a price of 3, and 2,016 or 1,008 a week. A `cron` that limits the hours and days lowers it in proportion: the example above is 480 credits a week. Tell the owner that figure before making the change.
+
+Otherwise it is a normal report. `goal`, `dateRange`, `maxFindings` and tools all work as on any other schedule, and the dashboard can hold any number of data widgets. Prerun tools run before each report, so their workflow runs add up at the same rate.
+
+QuickFlo runs a limited number of these at once across all organizations, so at busy times a report can arrive late, and an interval missed while waiting is not made up.
 
 The schedule travels with the widget: `dashboards import` and a package install keep it, and the reports and their cost start in the importing organization as soon as the widget exists there.
 
@@ -194,7 +206,7 @@ Nothing limits an agent tool to reading. Select only workflows that are safe for
 
 **What the server checks, and when.** `dashboards push` is checked for shape only: the keys, types and counts above. Whether each workflow exists, carries the `tool` tag, belongs to the right package, and can run without approval is checked when an administrator approves the tools. So a file that breaks one of those rules is accepted by `push`, and the administrator's save then fails. The same goes for a selection that offers more than 200 tools, or only tools that ask for approval. `dashboards import` also leaves out a tool the organization has neither by id nor by name (see the move recipe below).
 
-**When tools run.** Tools run for a report on the present. They do not run for a report every 15 or 30 minutes, and they do not run for a report on a chosen past period.
+**When tools run.** Tools run for a report on the present, on every schedule. They do not run for a report on a chosen past period.
 
 **Approval.** Reports use a widget's tools only after an administrator has approved them, and the tools then run as that person.
 
@@ -464,9 +476,11 @@ When editing, preserve unrelated display options and other metrics' settings. Ve
 
 A calculated field normally runs **per record**, before aggregation, and a numeric one is selected as `<name>Sum` / `Avg` / `Min` / `Max` / `CountDistinct`. A formula that calls `SUM`, `AVG`, `MIN`, `MAX`, `COUNT()`, or `COUNT_DISTINCT` is instead **computed from totals**: once per widget row (per agent, per day, or the whole team) from that row's totals. Use it for every share, rate, and average of totals:
 
-- Occupancy: `(SUM([LOGIN TIME]) - SUM([NOT READY TIME]) - SUM([WAIT TIME])) / (SUM([LOGIN TIME]) - SUM([NOT READY TIME]))`
+- Occupancy: `SUM([HANDLE TIME]) / (SUM([HANDLE TIME]) + SUM([WAIT TIME]))`
 - Not Ready share: `SUM([NOT READY TIME]) / SUM([LOGIN TIME])`
 - Average handle time: `SUM([HANDLE TIME]) / COUNT()`
+
+Add busy time up from the states or columns that are busy. Never get it by subtracting from login time: login time that sits in no state would count as busy.
 
 Rules: every field sits inside a total (a per-record expression inside one is fine: `SUM([LOGIN TIME] - [NOT READY TIME])`); no total inside another; `COUNT()` takes no argument; `type` is `number`. Select it as `ds_SOURCE.<name>`, **no suffix**. It works as a value in every chart, as a value filter, and as a sort key; it can never be a dimension, a filter row, a raw-table column, or a pie/doughnut value.
 

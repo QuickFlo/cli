@@ -184,14 +184,7 @@ async function ensureSources(
   }
 }
 
-/**
- * Create, update and delete widgets so the dashboard holds the file's.
- *
- * A widget that reports every 15 or 30 minutes goes last. The server saves
- * that schedule only while the dashboard has one or two data widgets, so the
- * data widgets it reads are created first and the ones the file dropped are
- * deleted first.
- */
+/** Create, update and delete widgets so the dashboard holds the file's. */
 export async function reconcileWidgets(
   client: ApiClient,
   dashboardId: string,
@@ -239,7 +232,7 @@ export async function reconcileWidgets(
   };
 
   for (const w of fileWidgets) {
-    if (!reportsFrequently(w)) await apply(w);
+    await apply(w);
   }
 
   // Delete widgets that exist remotely but are no longer in the file.
@@ -253,10 +246,6 @@ export async function reconcileWidgets(
       method: 'DELETE',
     });
     info(`    ${colors.red('-')} widget ${colors.bold(w.title)} (deleted)`);
-  }
-
-  for (const w of fileWidgets) {
-    if (reportsFrequently(w)) await apply(w);
   }
 
   return idMap;
@@ -290,10 +279,6 @@ function withoutLegacyInsightMode(displayConfig: unknown): unknown {
   return { ...displayConfig, insights: config };
 }
 
-function hasEntries(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0;
-}
-
 function insightsConfig(widget: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!isAgentInsightsWidget(widget)) return undefined;
   const insights = (widget['displayConfig'] as Record<string, unknown> | undefined)?.['insights'];
@@ -311,40 +296,33 @@ function reportsFrequently(widget: Record<string, unknown>): boolean {
 }
 
 /**
- * Check the server's rules for a report every 15 or 30 minutes against the
- * whole file, before any dashboard, widget or data source mutation: a push
- * is not one transaction, so a refusal part way through leaves it half
- * applied. Any widget can use the schedule, a new one included.
+ * Check how a report every 15 or 30 minutes is written, for the whole file,
+ * before any dashboard, widget or data source mutation: a push is not one
+ * transaction, so a refusal part way through leaves it half applied.
+ *
+ * Only the schedule is checked. The interval says when the report runs:
+ * its window, findings and tools are the widget's own, as on any schedule.
  */
 export function checkFrequentSchedule(widgets: Array<Record<string, unknown>>): void {
-  const frequent = widgets.filter(reportsFrequently);
-  for (const widget of frequent) {
+  for (const widget of widgets.filter(reportsFrequently)) {
     const config = insightsConfig(widget) ?? {};
     const minutes = config['intervalMinutes'];
     const refresh = config['refresh'];
-    if (
-      (minutes !== 15 && minutes !== 30) || config['dateRange'] !== `last ${minutes} minutes` ||
-      config['cron'] || (refresh !== undefined && refresh !== 'daily')
-    ) {
+    if ((minutes !== 15 && minutes !== 30) || (refresh !== undefined && refresh !== 'daily')) {
       throw new UserError(
-        'A report every 15 or 30 minutes needs intervalMinutes 15 or 30, the matching dateRange ("last 15 minutes" or "last 30 minutes"), refresh "daily" and no cron.',
+        'A report every 15 or 30 minutes needs intervalMinutes 15 or 30, and refresh "daily" or left out.',
       );
     }
-    const maxFindings = config['maxFindings'];
-    if (
-      (typeof maxFindings === 'number' && maxFindings > 3) ||
-      hasEntries(config['contextWorkflows']) || hasEntries(config['agentTools'])
-    ) {
-      throw new UserError(
-        'A report every 15 or 30 minutes allows maxFindings 3 and no tools (contextWorkflows, agentTools).',
-      );
+    // An optional cron names the hours and days the report runs.
+    const cron = config['cron'];
+    if (cron !== undefined && cron !== null && cron !== '') {
+      const fields = typeof cron === 'string' ? cron.trim().split(/\s+/) : [];
+      if (fields.length !== 5 || fields[0] !== `*/${minutes}`) {
+        throw new UserError(
+          `The cron of a report every ${minutes} minutes names its hours and days: five fields, starting with */${minutes}, for example "*/${minutes} 9-16 * * 1-5".`,
+        );
+      }
     }
-  }
-  const dataWidgets = widgets.filter((widget) => !isAgentInsightsWidget(widget)).length;
-  if (frequent.length > 0 && (dataWidgets < 1 || dataWidgets > 2)) {
-    throw new UserError(
-      `A report every 15 or 30 minutes needs one or two data widgets on the dashboard: this file has ${dataWidgets}.`,
-    );
   }
 }
 

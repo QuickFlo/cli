@@ -136,10 +136,14 @@ export function frequentScheduleNotices(widgets: unknown): string[] {
       ? (insights as Record<string, unknown>)['intervalMinutes']
       : undefined;
     if (minutes !== 15 && minutes !== 30) continue;
+    const cron = (insights as Record<string, unknown>)['cron'];
+    const title = String(widget['title'] ?? 'Agent Insights');
     notices.push(
-      `"${String(widget['title'] ?? 'Agent Insights')}" reports every ${minutes} minutes: ${
-        1440 / minutes
-      } reports a day. Change the schedule in the widget's settings.`,
+      typeof cron === 'string' && cron.trim()
+        ? `"${title}" reports every ${minutes} minutes on the schedule ${cron.trim()}. Change the schedule in the widget's settings.`
+        : `"${title}" reports every ${minutes} minutes: ${
+          1440 / minutes
+        } reports a day. Change the schedule in the widget's settings.`,
     );
   }
   return notices;

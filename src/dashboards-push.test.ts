@@ -143,11 +143,8 @@ Deno.test('Insight prerun and agent tools survive native pull/push without the s
   assertEquals(dashboard.widgets[0]['metadata'], metadata);
 });
 
-Deno.test('a 15 or 30 minute schedule is checked before the push, with no request: matching window, no tools, one or two data widgets', () => {
-  const insights: Record<string, unknown> = {
-    intervalMinutes: 15,
-    dateRange: 'last 15 minutes',
-  };
+Deno.test('a 15 or 30 minute schedule is checked before the push, with no request: only how the schedule is written', () => {
+  const insights: Record<string, unknown> = { intervalMinutes: 15, dateRange: 'last 7 days' };
   const data = { title: 'Calls', chartType: 'bar', dataSourceId: 'source', queryConfig: {} };
   // A new widget, with no id the server knows, can start on this schedule.
   const widget = { id: 'new-widget', chartType: 'agent-insights', displayConfig: { insights } };
@@ -158,44 +155,37 @@ Deno.test('a 15 or 30 minute schedule is checked before the push, with no reques
   const fetch = globalThis.fetch;
   try {
     globalThis.fetch = () => Promise.reject(new Error('no request expected'));
-    checkFrequentSchedule([data, widget]);
-    checkFrequentSchedule([data, data, widget]);
-    for (
-      const tools of [
-        { agentTools: [{ kind: 'inline', templateId: 'aaaaaaaa-0000-4000-8000-000000000004' }] },
-        { contextWorkflows: [{ workflowId: 'aaaaaaaa-0000-4000-8000-000000000003', inputs: [] }] },
-        { maxFindings: 5 },
-      ]
-    ) {
+    // It is a full report: any window, findings, tools and number of data widgets.
+    checkFrequentSchedule([widget]);
+    checkFrequentSchedule([data, data, data, widget]);
+    checkFrequentSchedule(withConfig({
+      ...insights,
+      refresh: 'daily',
+      maxFindings: 10,
+      agentTools: [{ kind: 'inline', templateId: 'aaaaaaaa-0000-4000-8000-000000000004' }],
+      contextWorkflows: [{ workflowId: 'aaaaaaaa-0000-4000-8000-000000000003', inputs: [] }],
+    }));
+    checkFrequentSchedule(withConfig({ ...insights, intervalMinutes: 30 }));
+    for (const wrong of [{ refresh: 'weekly' }, { refresh: 'custom' }, { intervalMinutes: 5 }]) {
       assertThrows(
-        () => checkFrequentSchedule(withConfig({ ...insights, ...tools })),
+        () => checkFrequentSchedule(withConfig({ ...insights, ...wrong })),
         Error,
-        'no tools',
+        'intervalMinutes 15 or 30',
       );
     }
-    assertThrows(
-      () => checkFrequentSchedule(withConfig({ ...insights, refresh: 'weekly' })),
-      Error,
-      'matching',
+    // A cron names the hours and days: its minute field is the interval.
+    checkFrequentSchedule(withConfig({ ...insights, cron: '*/15 9-16 * * 1-5' }));
+    for (const cron of ['0 9-16 * * 1-5', '*/30 9-16 * * 1-5', '*/15 9-16 * *', 15]) {
+      assertThrows(
+        () => checkFrequentSchedule(withConfig({ ...insights, cron })),
+        Error,
+        'starting with */15',
+      );
+    }
+    // Any other schedule is not checked.
+    checkFrequentSchedule(
+      withConfig({ dateRange: 'last 7 days', refresh: 'custom', cron: '0 * * * *' }),
     );
-    assertThrows(
-      () => checkFrequentSchedule(withConfig({ ...insights, intervalMinutes: 30 })),
-      Error,
-      'matching',
-    );
-    assertThrows(() => checkFrequentSchedule([widget]), Error, 'this file has 0');
-    assertThrows(
-      () => checkFrequentSchedule([data, data, data, widget]),
-      Error,
-      'one or two data widgets on the dashboard: this file has 3',
-    );
-    // Any other schedule is not checked, whatever the dashboard holds.
-    checkFrequentSchedule([
-      data,
-      data,
-      data,
-      { ...widget, displayConfig: { insights: { dateRange: 'last 7 days', refresh: 'daily' } } },
-    ]);
     // An older file that names the mode and leaves the interval out is refused.
     assertThrows(
       () =>
@@ -208,7 +198,7 @@ Deno.test('a 15 or 30 minute schedule is checked before the push, with no reques
   }
 });
 
-Deno.test('a widget on a 15 or 30 minute schedule is saved last: after its data widgets exist and dropped ones are gone', async () => {
+Deno.test('widgets are saved in the order the file lists them, whatever their schedule, then dropped ones are deleted', async () => {
   const client = { apiUrl: 'https://fixture.invalid', accessToken: 'test', orgId: 'org' };
   const kept = 'aaaaaaaa-0000-4000-8000-000000000001';
   const watch = 'aaaaaaaa-0000-4000-8000-000000000002';
@@ -229,7 +219,7 @@ Deno.test('a widget on a 15 or 30 minute schedule is saved last: after its data 
           id: watch,
           title: 'Queue watch',
           chartType: 'agent-insights',
-          displayConfig: { insights: { intervalMinutes: 15, dateRange: 'last 15 minutes' } },
+          displayConfig: { insights: { intervalMinutes: 15, dateRange: 'last 7 days' } },
         },
         { id: 'new', title: 'Brief', chartType: 'agent-insights', displayConfig: { insights: {} } },
         { id: kept, title: 'Calls', chartType: 'bar', dataSourceId: 'source', queryConfig: {} },
@@ -243,15 +233,15 @@ Deno.test('a widget on a 15 or 30 minute schedule is saved last: after its data 
       false,
     );
     assertEquals(calls, [
+      `PATCH /dashboards/widgets/${watch}`,
       'POST /dashboards/dash/widgets',
       `PATCH /dashboards/widgets/${kept}`,
       'POST /dashboards/dash/widgets',
       `DELETE /dashboards/widgets/${dropped}`,
-      `PATCH /dashboards/widgets/${watch}`,
     ]);
-    assertEquals([...idMap], [['new', 'created'], [kept, kept], ['w-new', 'created'], [
-      watch,
-      watch,
+    assertEquals([...idMap], [[watch, watch], ['new', 'created'], [kept, kept], [
+      'w-new',
+      'created',
     ]]);
   } finally {
     globalThis.fetch = fetch;

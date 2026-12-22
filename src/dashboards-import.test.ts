@@ -39,6 +39,7 @@ Deno.test('import says how often a widget on a 15 or 30 minute schedule will rep
     frequentScheduleNotices([
       widget('Queue watch', { intervalMinutes: 15 }),
       widget('Floor check', { intervalMinutes: 30 }),
+      widget('Day shift', { intervalMinutes: 15, cron: '*/15 9-16 * * 1-5' }),
       widget('Morning brief', { refresh: 'daily' }),
       widget('A chart', { intervalMinutes: 15 }, 'bar'),
       null,
@@ -46,6 +47,7 @@ Deno.test('import says how often a widget on a 15 or 30 minute schedule will rep
     [
       '"Queue watch" reports every 15 minutes: 96 reports a day. Change the schedule in the widget\'s settings.',
       '"Floor check" reports every 30 minutes: 48 reports a day. Change the schedule in the widget\'s settings.',
+      '"Day shift" reports every 15 minutes on the schedule */15 9-16 * * 1-5. Change the schedule in the widget\'s settings.',
     ],
   );
   assertEquals(frequentScheduleNotices(undefined), []);
