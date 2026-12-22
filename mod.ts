@@ -2037,7 +2037,7 @@ const insightContextStatus = new Command()
 
 const insightSettings = new Command()
   .description(
-    'Read the report price and whether this widget can use a 15 or 30 minute schedule.',
+    'Read the price of one published report, in AI credits. It is the same for every widget.',
   )
   .arguments('<widget:string>')
   .option('-o, --org <suid:string>', 'Organization SUID or UUID (or set QF_ORG)')

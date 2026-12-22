@@ -1,18 +1,20 @@
 import { assertEquals } from '@std/assert';
-import { describeToolResolution, insightChangeNotices } from './dashboards-import.ts';
+import {
+  describeToolResolution,
+  frequentScheduleNotices,
+  insightChangeNotices,
+} from './dashboards-import.ts';
 
-Deno.test('import says which Agent Insights widgets lost tools or a 15 or 30 minute schedule', () => {
+Deno.test('import says which Agent Insights widgets lost tools, and nothing about a schedule', () => {
   assertEquals(
     insightChangeNotices([
-      { widget: 'Queue watch', removedTools: 2, scheduleWas: 15 },
+      { widget: 'Queue watch', removedTools: 2 },
       { widget: 'Pattern finder', removedTools: 1 },
-      { widget: 'Floor check', removedTools: 0, scheduleWas: 30 },
+      { widget: 'Floor check', removedTools: 0 },
     ]),
     [
-      '"Queue watch" reported every 15 minutes. It was imported on a daily schedule: the faster schedule is switched on per widget.',
       '2 tools on "Queue watch" are not in this organization and were left out. Choose new ones in the widget\'s settings.',
       '1 tool on "Pattern finder" is not in this organization and was left out. Choose a new one in the widget\'s settings.',
-      '"Floor check" reported every 30 minutes. It was imported on a daily schedule: the faster schedule is switched on per widget.',
     ],
   );
 });
@@ -21,6 +23,32 @@ Deno.test('import says nothing when no Insights widget changed or the server sen
   assertEquals(insightChangeNotices([]), []);
   assertEquals(insightChangeNotices(undefined), []);
   assertEquals(insightChangeNotices([{ widget: 'Brief', removedTools: 0 }, null, 'x']), []);
+});
+
+Deno.test('import says how often a widget on a 15 or 30 minute schedule will report', () => {
+  const widget = (
+    title: string,
+    insights: Record<string, unknown>,
+    chartType = 'agent-insights',
+  ) => ({
+    title,
+    chartType,
+    displayConfig: { insights },
+  });
+  assertEquals(
+    frequentScheduleNotices([
+      widget('Queue watch', { intervalMinutes: 15 }),
+      widget('Floor check', { intervalMinutes: 30 }),
+      widget('Morning brief', { refresh: 'daily' }),
+      widget('A chart', { intervalMinutes: 15 }, 'bar'),
+      null,
+    ]),
+    [
+      '"Queue watch" reports every 15 minutes: 96 reports a day. Change the schedule in the widget\'s settings.',
+      '"Floor check" reports every 30 minutes: 48 reports a day. Change the schedule in the widget\'s settings.',
+    ],
+  );
+  assertEquals(frequentScheduleNotices(undefined), []);
 });
 
 Deno.test('import shows what each named tool resolved to, or why it is left out', () => {

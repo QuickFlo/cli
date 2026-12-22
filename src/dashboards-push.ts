@@ -184,7 +184,15 @@ async function ensureSources(
   }
 }
 
-async function reconcileWidgets(
+/**
+ * Create, update and delete widgets so the dashboard holds the file's.
+ *
+ * A widget that reports every 15 or 30 minutes goes last. The server saves
+ * that schedule only while the dashboard has one or two data widgets, so the
+ * data widgets it reads are created first and the ones the file dropped are
+ * deleted first.
+ */
+export async function reconcileWidgets(
   client: ApiClient,
   dashboardId: string,
   fileWidgets: Array<Record<string, unknown>>,
@@ -193,20 +201,23 @@ async function reconcileWidgets(
 ): Promise<Map<string, string>> {
   const idMap = new Map<string, string>(); // file widgetId → real widgetId
   const currentById = new Map(currentWidgets.map((w) => [w.id, w]));
-  const keptIds = new Set<string>();
-
-  for (const w of fileWidgets) {
+  const existingId = (w: Record<string, unknown>): string | undefined => {
     const fileId = typeof w['id'] === 'string' ? w['id'] : undefined;
-    const isExisting = fileId && UUID_RE.test(fileId) && currentById.has(fileId);
+    return fileId && UUID_RE.test(fileId) && currentById.has(fileId) ? fileId : undefined;
+  };
+  const keptIds = new Set(fileWidgets.flatMap((w) => existingId(w) ?? []));
 
-    if (isExisting && fileId) {
-      keptIds.add(fileId);
-      idMap.set(fileId, fileId);
+  const apply = async (w: Record<string, unknown>): Promise<void> => {
+    const fileId = typeof w['id'] === 'string' ? w['id'] : undefined;
+    const current = existingId(w);
+
+    if (current) {
+      idMap.set(current, current);
       if (dryRun) {
         info(`    ${colors.dim('~')} widget ${colors.bold(String(w['title']))} (update)`);
-        continue;
+        return;
       }
-      await apiFetch<DashboardWidget>(client, `/dashboards/widgets/${fileId}`, {
+      await apiFetch<DashboardWidget>(client, `/dashboards/widgets/${current}`, {
         method: 'PATCH',
         body: JSON.stringify(widgetPayload(w)),
       });
@@ -215,17 +226,20 @@ async function reconcileWidgets(
       if (dryRun) {
         if (fileId) idMap.set(fileId, `<new:${fileId}>`);
         info(`    ${colors.green('+')} widget ${colors.bold(String(w['title']))} (create)`);
-        continue;
+        return;
       }
       const created = await apiFetch<DashboardWidget>(
         client,
         `/dashboards/${dashboardId}/widgets`,
         { method: 'POST', body: JSON.stringify(widgetPayload(w)) },
       );
-      keptIds.add(created.id);
       if (fileId) idMap.set(fileId, created.id);
       info(`    ${colors.green('+')} widget ${colors.bold(String(w['title']))} (created)`);
     }
+  };
+
+  for (const w of fileWidgets) {
+    if (!reportsFrequently(w)) await apply(w);
   }
 
   // Delete widgets that exist remotely but are no longer in the file.
@@ -239,6 +253,10 @@ async function reconcileWidgets(
       method: 'DELETE',
     });
     info(`    ${colors.red('-')} widget ${colors.bold(w.title)} (deleted)`);
+  }
+
+  for (const w of fileWidgets) {
+    if (reportsFrequently(w)) await apply(w);
   }
 
   return idMap;
@@ -276,54 +294,56 @@ function hasEntries(value: unknown): boolean {
   return Array.isArray(value) && value.length > 0;
 }
 
+function insightsConfig(widget: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!isAgentInsightsWidget(widget)) return undefined;
+  const insights = (widget['displayConfig'] as Record<string, unknown> | undefined)?.['insights'];
+  return insights && typeof insights === 'object' ? insights as Record<string, unknown> : undefined;
+}
+
 /**
  * A widget reports every 15 or 30 minutes when its config sets
- * `intervalMinutes`. Check the server's rules for it, and that the widget is
- * enrolled, before any dashboard, widget or data source mutation: a push is
- * not one transaction, so a refusal part way through leaves it half applied.
+ * `intervalMinutes`. An older file may say `mode: "operational"` and leave
+ * the interval out: that is the same request, written wrongly.
  */
-export async function checkOperationalSchedule(
-  client: ApiClient,
-  widget: Record<string, unknown>,
-): Promise<void> {
-  if (!isAgentInsightsWidget(widget)) return;
-  const config = (widget['displayConfig'] as Record<string, unknown> | undefined)?.['insights'] as
-    | Record<string, unknown>
-    | undefined;
-  // An older file may say `mode: "operational"` and leave the interval out.
-  if (config?.['intervalMinutes'] === undefined && config?.['mode'] !== 'operational') return;
-  const minutes = config['intervalMinutes'];
-  const refresh = config['refresh'];
-  if (
-    (minutes !== 15 && minutes !== 30) || config['dateRange'] !== `last ${minutes} minutes` ||
-    config['cron'] || (refresh !== undefined && refresh !== 'daily')
-  ) {
-    throw new UserError(
-      'A report every 15 or 30 minutes needs intervalMinutes 15 or 30, the matching dateRange ("last 15 minutes" or "last 30 minutes"), refresh "daily" and no cron.',
-    );
+function reportsFrequently(widget: Record<string, unknown>): boolean {
+  const config = insightsConfig(widget);
+  return config?.['intervalMinutes'] !== undefined || config?.['mode'] === 'operational';
+}
+
+/**
+ * Check the server's rules for a report every 15 or 30 minutes against the
+ * whole file, before any dashboard, widget or data source mutation: a push
+ * is not one transaction, so a refusal part way through leaves it half
+ * applied. Any widget can use the schedule, a new one included.
+ */
+export function checkFrequentSchedule(widgets: Array<Record<string, unknown>>): void {
+  const frequent = widgets.filter(reportsFrequently);
+  for (const widget of frequent) {
+    const config = insightsConfig(widget) ?? {};
+    const minutes = config['intervalMinutes'];
+    const refresh = config['refresh'];
+    if (
+      (minutes !== 15 && minutes !== 30) || config['dateRange'] !== `last ${minutes} minutes` ||
+      config['cron'] || (refresh !== undefined && refresh !== 'daily')
+    ) {
+      throw new UserError(
+        'A report every 15 or 30 minutes needs intervalMinutes 15 or 30, the matching dateRange ("last 15 minutes" or "last 30 minutes"), refresh "daily" and no cron.',
+      );
+    }
+    const maxFindings = config['maxFindings'];
+    if (
+      (typeof maxFindings === 'number' && maxFindings > 3) ||
+      hasEntries(config['contextWorkflows']) || hasEntries(config['agentTools'])
+    ) {
+      throw new UserError(
+        'A report every 15 or 30 minutes allows maxFindings 3 and no tools (contextWorkflows, agentTools).',
+      );
+    }
   }
-  const maxFindings = config['maxFindings'];
-  if (
-    (typeof maxFindings === 'number' && maxFindings > 3) ||
-    hasEntries(config['contextWorkflows']) || hasEntries(config['agentTools'])
-  ) {
+  const dataWidgets = widgets.filter((widget) => !isAgentInsightsWidget(widget)).length;
+  if (frequent.length > 0 && (dataWidgets < 1 || dataWidgets > 2)) {
     throw new UserError(
-      'A report every 15 or 30 minutes allows maxFindings 3 and no tools (contextWorkflows, agentTools).',
-    );
-  }
-  const id = widget['id'];
-  if (typeof id !== 'string' || !UUID_RE.test(id)) {
-    throw new UserError(
-      'A 15 or 30 minute schedule can be set only on a widget that already exists. Push it on a daily schedule first.',
-    );
-  }
-  const settings = await apiFetch<{ operationalAvailable?: boolean }>(
-    client,
-    `/dashboards/insights/settings?widgetId=${id}`,
-  );
-  if (!settings.operationalAvailable) {
-    throw new UserError(
-      'A 15 or 30 minute schedule is unavailable for this widget. Keep a daily, weekly or custom schedule.',
+      `A report every 15 or 30 minutes needs one or two data widgets on the dashboard: this file has ${dataWidgets}.`,
     );
   }
 }
@@ -336,7 +356,7 @@ async function pushOne(
   opts: { dryRun: boolean; createMissingSources: boolean },
   label: string,
 ): Promise<void> {
-  for (const widget of file.widgets ?? []) await checkOperationalSchedule(client, widget);
+  checkFrequentSchedule(file.widgets ?? []);
   await ensureSources(
     client,
     file,

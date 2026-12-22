@@ -16,6 +16,7 @@ import {
   type DashboardDataSource,
   type DashboardWithWidgets,
   fetchDataSources,
+  isAgentInsightsWidget,
   type WindowDimension,
 } from './dashboards-refs.ts';
 import {
@@ -92,26 +93,19 @@ function resolveSourceRef(
 }
 
 /**
- * An import changes an Agent Insights widget in two ways, and the server lists
- * each changed widget in `insightChanges`:
- * - a report every 15 or 30 minutes comes in on a daily schedule (`scheduleWas`),
- *   because that schedule is switched on per saved widget;
- * - tools (prerun tools and agent tools) the importing organization does not
- *   have are left out (`removedTools`).
- * One line per change, for the person importing.
+ * An import leaves out the tools (prerun tools and agent tools) of an Agent
+ * Insights widget that the importing organization does not have. The server
+ * lists each widget that lost some in `insightChanges` (`removedTools`).
+ * Everything else comes across as written, the schedule included. One line
+ * per change, for the person importing.
  */
 export function insightChangeNotices(insightChanges: unknown): string[] {
   if (!Array.isArray(insightChanges)) return [];
   const notices: string[] = [];
   for (const entry of insightChanges) {
     if (!entry || typeof entry !== 'object') continue;
-    const { widget, removedTools, scheduleWas } = entry as Record<string, unknown>;
+    const { widget, removedTools } = entry as Record<string, unknown>;
     if (typeof widget !== 'string') continue;
-    if (scheduleWas === 15 || scheduleWas === 30) {
-      notices.push(
-        `"${widget}" reported every ${scheduleWas} minutes. It was imported on a daily schedule: the faster schedule is switched on per widget.`,
-      );
-    }
     if (typeof removedTools === 'number' && removedTools >= 1) {
       notices.push(
         removedTools === 1
@@ -119,6 +113,34 @@ export function insightChangeNotices(insightChanges: unknown): string[] {
           : `${removedTools} tools on "${widget}" are not in this organization and were left out. Choose new ones in the widget's settings.`,
       );
     }
+  }
+  return notices;
+}
+
+/**
+ * A report every 15 or 30 minutes starts charging as soon as the widget
+ * exists. One line per such Agent Insights widget, for the person importing.
+ */
+export function frequentScheduleNotices(widgets: unknown): string[] {
+  if (!Array.isArray(widgets)) return [];
+  const notices: string[] = [];
+  for (const entry of widgets) {
+    if (!entry || typeof entry !== 'object') continue;
+    const widget = entry as Record<string, unknown>;
+    if (!isAgentInsightsWidget(widget)) continue;
+    const displayConfig = widget['displayConfig'];
+    const insights = displayConfig && typeof displayConfig === 'object'
+      ? (displayConfig as Record<string, unknown>)['insights']
+      : undefined;
+    const minutes = insights && typeof insights === 'object'
+      ? (insights as Record<string, unknown>)['intervalMinutes']
+      : undefined;
+    if (minutes !== 15 && minutes !== 30) continue;
+    notices.push(
+      `"${String(widget['title'] ?? 'Agent Insights')}" reports every ${minutes} minutes: ${
+        1440 / minutes
+      } reports a day. Change the schedule in the widget's settings.`,
+    );
   }
   return notices;
 }
@@ -285,7 +307,9 @@ export async function runDashboardsImport(
     }
     // What the server would report for the tools that did not resolve.
     const leftOut = [...tools.left].map(([widget, removedTools]) => ({ widget, removedTools }));
-    for (const notice of insightChangeNotices(leftOut)) {
+    for (
+      const notice of [...insightChangeNotices(leftOut), ...frequentScheduleNotices(fileWidgets)]
+    ) {
       info(`  ${colors.yellow('⚠')} ${notice}`);
     }
     info(colors.dim('\n(dry-run) mappings resolved; not importing.'));
@@ -335,7 +359,12 @@ export async function runDashboardsImport(
     { method: 'POST', body: JSON.stringify(importBody) },
   );
   // stderr, so `-j` output stays the server's response, `insightChanges` included.
-  for (const notice of insightChangeNotices(created.insightChanges)) {
+  for (
+    const notice of [
+      ...insightChangeNotices(created.insightChanges),
+      ...frequentScheduleNotices(fileWidgets),
+    ]
+  ) {
     info(`  ${colors.yellow('⚠')} ${notice}`);
   }
 

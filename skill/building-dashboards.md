@@ -130,22 +130,25 @@ A full-width report uses `w: 12, h: 9` in the layout.
 
 `dateRange` and the schedule are separate settings: a short period does not make reports run more often.
 
-`quickflo triggers insight-settings <widget-uuid> -j` returns `creditsPerReport`, the price of each published report, and `operationalAvailable`, whether this widget can use a 15 or 30 minute schedule.
+`quickflo triggers insight-settings <widget-uuid> -j` returns `creditsPerReport`, the price of each published report. It is the same for every widget and every schedule.
 
 ### A report every 15 or 30 minutes
 
-The faster schedule is switched on per saved widget on the QuickFlo side: it cannot be turned on from the CLI or by saving a file. It is written as `"intervalMinutes": 15` or `30` and nothing else: leave `intervalMinutes` out for every other schedule. The server accepts it only when all of these hold:
+Any Agent Insights widget can use this schedule, a new one included. It is written as `"intervalMinutes": 15` or `30` and nothing else: leave `intervalMinutes` out for every other schedule. The server accepts it only when all of these hold:
 
-1. The widget already exists and `insight-settings` shows `operationalAvailable: true`. A new widget cannot be created with it: push the widget on a daily schedule first.
-2. `dateRange` matches the interval: `last 15 minutes` or `last 30 minutes`.
-3. `refresh` is `daily` or left out, and there is no `cron`.
-4. `maxFindings` is `3` or left out.
-5. The widget has no tools: no `contextWorkflows` and no `agentTools`.
-6. The dashboard has one or two data widgets.
+1. `dateRange` matches the interval: `last 15 minutes` or `last 30 minutes`.
+2. `refresh` is `daily` or left out, and there is no `cron`.
+3. `maxFindings` is `3` or left out.
+4. The widget has no tools: no `contextWorkflows` and no `agentTools`.
+5. The dashboard has one or two data widgets.
 
-`dashboards push` checks conditions 1 to 6 before it sends anything. The price per published report is the same on every schedule, so show the owner `creditsPerReport` times up to 96 reports a day (15 minutes) or 48 (30 minutes) before making the change.
+`dashboards push` checks all five against the file before it sends anything, and saves the widget after the dashboard's data widgets.
 
-The faster schedule never travels. `dashboards import` and a package install bring the widget in on a daily schedule, and `import` says so on stderr.
+The price per published report is the same on every schedule, so this one costs `creditsPerReport` times 96 reports a day (15 minutes) or 48 (30 minutes): 288 or 144 credits a day at a price of 3. Tell the owner that figure before making the change.
+
+Each report reads only the minutes that just ended and is a short summary with up to three findings. QuickFlo runs a limited number of these at once across all organizations, so at busy times a report can arrive late, and an interval missed while waiting is not made up.
+
+The schedule travels with the widget: `dashboards import` and a package install keep it, and the reports and their cost start in the importing organization as soon as the widget exists there.
 
 ### Tools
 
@@ -332,7 +335,7 @@ Organization A is the source and B the target. Each is its own profile (`quickfl
    QF_PROFILE=org-b quickflo dashboards import -f ./move/staffing.json -j
    ```
 
-   Data sources are matched by name, or with `--map <export-id|name>=<source>`: they must already exist in B. If B already has a dashboard with the same name the import is refused: pass `--name '<new name>'`, and use that name as `dashboardName` in the action files of step 3. The widget keeps its tool ids in the file, and a top-level `insightTools` list says what each id is: `{id, name}` for a workflow, `{id, name, packageSlug}` for a workflow from a package, `{id, packageSlug}` for a tool pack. The import rule for each tool is: the id if B has it, the name if it does not. A name must match exactly one workflow B owns, or one workflow or pack of that package installed in B. `import` prints what each name resolved to, and `--dry-run` shows this without importing. A tool that resolves neither way is left out and reported on stderr, and the widget is still imported. The `-j` output lists these in `insightChanges` as `{widget, removedTools, scheduleWas}`. The app's Export button writes the same file and its import dialog reads it by the same rule, except that the app matches tool packs and workflows from a package by id only: use `dashboards import` when the widget has those.
+   Data sources are matched by name, or with `--map <export-id|name>=<source>`: they must already exist in B. If B already has a dashboard with the same name the import is refused: pass `--name '<new name>'`, and use that name as `dashboardName` in the action files of step 3. The widget keeps its tool ids in the file, and a top-level `insightTools` list says what each id is: `{id, name}` for a workflow, `{id, name, packageSlug}` for a workflow from a package, `{id, packageSlug}` for a tool pack. The import rule for each tool is: the id if B has it, the name if it does not. A name must match exactly one workflow B owns, or one workflow or pack of that package installed in B. `import` prints what each name resolved to, and `--dry-run` shows this without importing. A tool that resolves neither way is left out and reported on stderr, and the widget is still imported. The `-j` output lists these in `insightChanges` as `{widget, removedTools}`. The app's Export button writes the same file and its import dialog reads it by the same rule, except that the app matches tool packs and workflows from a package by id only: use `dashboards import` when the widget has those.
 
 3. **Actions.** Pull the actions from A, push to B.
 
@@ -348,7 +351,6 @@ Organization A is the source and B the target. Each is its own profile (`quickfl
 
    - Open the widget's settings and save them once, signed in with dashboard and workflow administration. That approves the tools. Until then reports are written without them. If import left tools out, choose replacements here first.
    - Turn each action on. A Requires approval action can also be turned on with `QF_PROFILE=org-b quickflo triggers enable <name>`. An Automatic action needs the signed-in administrator, and one that uses `onceUntilResolved` can be turned on only after the tools are approved.
-   - If the widget reported every 15 or 30 minutes in A, ask QuickFlo to switch that on for the new widget, then set the schedule again.
 
 Report history, findings and Activity stay in A. The widget in B starts with no reports.
 

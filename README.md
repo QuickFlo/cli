@@ -450,7 +450,7 @@ quickflo triggers insight-confirm <widget-uuid> <report-uuid> <proposal-uuid> --
 This works only for the latest run of that suggestion and only after it failed. The review also returns `values`, what the failed run was sent, and the confirmation starts from them.
 
 ```bash
-quickflo triggers insight-settings <widget-uuid> -j            # report price, and whether a 15 or 30 minute schedule is available
+quickflo triggers insight-settings <widget-uuid> -j            # price of one published report
 quickflo triggers insight-context-status <widget-uuid> -j      # are the widget's tools approved
 quickflo triggers insight-automations <widget-uuid> -j         # are Automatic actions paused on this widget
 quickflo triggers insight-pause-automations <widget-uuid>      # signed-in administrator only
@@ -590,9 +590,9 @@ for a tool pack. On import each tool uses its id if the target org has it, and
 its name if not. A tool that resolves neither way is left out and reported on
 stderr, and the widget is still imported. The same file imports through the
 app's import dialog, where tool packs and workflows from a package are matched
-by id only. A widget that reported every 15 or 30 minutes is imported on a
-daily schedule. With `-j`, `insightChanges` lists both per widget:
-`{widget, removedTools, scheduleWas}`. Importing never approves tools: an
+by id only. The schedule comes across as written, a report every 15 or 30
+minutes included. With `-j`, `insightChanges` lists the widgets that lost
+tools: `{widget, removedTools}`. Importing never approves tools: an
 administrator saves the widget's settings in the app. The full move, workflows
 and actions included, is a recipe in
 [the dashboard authoring guide](skill/building-dashboards.md#move-an-agent-insights-widget-to-another-organization).

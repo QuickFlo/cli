@@ -1,5 +1,10 @@
-import { assertEquals, assertRejects } from '@std/assert';
-import { checkOperationalSchedule, dashboardMetaBody, widgetPayload } from './dashboards-push.ts';
+import { assertEquals, assertThrows } from '@std/assert';
+import {
+  checkFrequentSchedule,
+  dashboardMetaBody,
+  reconcileWidgets,
+  widgetPayload,
+} from './dashboards-push.ts';
 import { buildFileShape } from './dashboards-pull.ts';
 import type { DashboardWithWidgets } from './dashboards-refs.ts';
 
@@ -138,24 +143,23 @@ Deno.test('Insight prerun and agent tools survive native pull/push without the s
   assertEquals(dashboard.widgets[0]['metadata'], metadata);
 });
 
-Deno.test('a 15 or 30 minute schedule is checked before the push: matching window, no tools, enrolled widget', async () => {
-  const client = { apiUrl: 'https://fixture.invalid', accessToken: 'test', orgId: 'org' };
-  const id = 'aaaaaaaa-0000-4000-8000-000000000002';
+Deno.test('a 15 or 30 minute schedule is checked before the push, with no request: matching window, no tools, one or two data widgets', () => {
   const insights: Record<string, unknown> = {
     intervalMinutes: 15,
     dateRange: 'last 15 minutes',
   };
-  const widget = { id, chartType: 'agent-insights', displayConfig: { insights } };
+  const data = { title: 'Calls', chartType: 'bar', dataSourceId: 'source', queryConfig: {} };
+  // A new widget, with no id the server knows, can start on this schedule.
+  const widget = { id: 'new-widget', chartType: 'agent-insights', displayConfig: { insights } };
+  const withConfig = (config: Record<string, unknown>) => [
+    data,
+    { ...widget, displayConfig: { insights: config } },
+  ];
   const fetch = globalThis.fetch;
   try {
-    let available = false;
-    globalThis.fetch = (url) => {
-      assertEquals(String(url), client.apiUrl + '/dashboards/insights/settings?widgetId=' + id);
-      return Promise.resolve(Response.json({ operationalAvailable: available }));
-    };
-    await assertRejects(() => checkOperationalSchedule(client, widget), Error, 'unavailable');
-    available = true;
-    await checkOperationalSchedule(client, widget);
+    globalThis.fetch = () => Promise.reject(new Error('no request expected'));
+    checkFrequentSchedule([data, widget]);
+    checkFrequentSchedule([data, data, widget]);
     for (
       const tools of [
         { agentTools: [{ kind: 'inline', templateId: 'aaaaaaaa-0000-4000-8000-000000000004' }] },
@@ -163,48 +167,92 @@ Deno.test('a 15 or 30 minute schedule is checked before the push: matching windo
         { maxFindings: 5 },
       ]
     ) {
-      await assertRejects(
-        () =>
-          checkOperationalSchedule(client, {
-            ...widget,
-            displayConfig: { insights: { ...insights, ...tools } },
-          }),
+      assertThrows(
+        () => checkFrequentSchedule(withConfig({ ...insights, ...tools })),
         Error,
         'no tools',
       );
     }
-    await assertRejects(
-      () =>
-        checkOperationalSchedule(client, {
-          ...widget,
-          displayConfig: { insights: { ...insights, refresh: 'weekly' } },
-        }),
+    assertThrows(
+      () => checkFrequentSchedule(withConfig({ ...insights, refresh: 'weekly' })),
       Error,
       'matching',
     );
-    await assertRejects(
-      () => checkOperationalSchedule(client, { ...widget, id: 'new-widget' }),
+    assertThrows(
+      () => checkFrequentSchedule(withConfig({ ...insights, intervalMinutes: 30 })),
       Error,
-      'already exists',
+      'matching',
     );
-    insights['intervalMinutes'] = 30;
-    await assertRejects(() => checkOperationalSchedule(client, widget), Error, 'matching');
-    // A daily widget is not checked, and neither is asked about.
-    globalThis.fetch = () => Promise.reject(new Error('no request expected'));
-    await checkOperationalSchedule(client, {
-      ...widget,
-      displayConfig: { insights: { dateRange: 'last 7 days', refresh: 'daily' } },
-    });
+    assertThrows(() => checkFrequentSchedule([widget]), Error, 'this file has 0');
+    assertThrows(
+      () => checkFrequentSchedule([data, data, data, widget]),
+      Error,
+      'one or two data widgets on the dashboard: this file has 3',
+    );
+    // Any other schedule is not checked, whatever the dashboard holds.
+    checkFrequentSchedule([
+      data,
+      data,
+      data,
+      { ...widget, displayConfig: { insights: { dateRange: 'last 7 days', refresh: 'daily' } } },
+    ]);
     // An older file that names the mode and leaves the interval out is refused.
-    await assertRejects(
+    assertThrows(
       () =>
-        checkOperationalSchedule(client, {
-          ...widget,
-          displayConfig: { insights: { mode: 'operational', dateRange: 'last 15 minutes' } },
-        }),
+        checkFrequentSchedule(withConfig({ mode: 'operational', dateRange: 'last 15 minutes' })),
       Error,
       'intervalMinutes 15 or 30',
     );
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});
+
+Deno.test('a widget on a 15 or 30 minute schedule is saved last: after its data widgets exist and dropped ones are gone', async () => {
+  const client = { apiUrl: 'https://fixture.invalid', accessToken: 'test', orgId: 'org' };
+  const kept = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const watch = 'aaaaaaaa-0000-4000-8000-000000000002';
+  const dropped = 'aaaaaaaa-0000-4000-8000-000000000003';
+  const calls: string[] = [];
+  const fetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (url, init) => {
+      const path = String(url).slice(client.apiUrl.length);
+      calls.push(`${init?.method} ${path}`);
+      return Promise.resolve(Response.json({ id: 'created', deleted: true }));
+    };
+    const idMap = await reconcileWidgets(
+      client,
+      'dash',
+      [
+        {
+          id: watch,
+          title: 'Queue watch',
+          chartType: 'agent-insights',
+          displayConfig: { insights: { intervalMinutes: 15, dateRange: 'last 15 minutes' } },
+        },
+        { id: 'new', title: 'Brief', chartType: 'agent-insights', displayConfig: { insights: {} } },
+        { id: kept, title: 'Calls', chartType: 'bar', dataSourceId: 'source', queryConfig: {} },
+        { id: 'w-new', title: 'Waits', chartType: 'bar', dataSourceId: 'source', queryConfig: {} },
+      ],
+      [
+        { id: kept, title: 'Calls' },
+        { id: watch, title: 'Queue watch' },
+        { id: dropped, title: 'Old' },
+      ] as DashboardWithWidgets['widgets'],
+      false,
+    );
+    assertEquals(calls, [
+      'POST /dashboards/dash/widgets',
+      `PATCH /dashboards/widgets/${kept}`,
+      'POST /dashboards/dash/widgets',
+      `DELETE /dashboards/widgets/${dropped}`,
+      `PATCH /dashboards/widgets/${watch}`,
+    ]);
+    assertEquals([...idMap], [['new', 'created'], [kept, kept], ['w-new', 'created'], [
+      watch,
+      watch,
+    ]]);
   } finally {
     globalThis.fetch = fetch;
   }
