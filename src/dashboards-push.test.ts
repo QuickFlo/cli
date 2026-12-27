@@ -1,12 +1,14 @@
-import { assertEquals, assertThrows } from '@std/assert';
+import { assertEquals, assertRejects, assertThrows } from '@std/assert';
 import {
   checkFrequentSchedule,
   dashboardMetaBody,
+  ensureSources,
   reconcileWidgets,
   widgetPayload,
 } from './dashboards-push.ts';
 import { buildFileShape } from './dashboards-pull.ts';
-import type { DashboardWithWidgets } from './dashboards-refs.ts';
+import type { DashboardDataSource, DashboardWithWidgets } from './dashboards-refs.ts';
+import { UserError } from './errors.ts';
 
 Deno.test('native push preserves nested pivot measure display metadata', () => {
   const displayConfig = {
@@ -271,4 +273,73 @@ Deno.test('a file that still names insights.mode is sent without it', () => {
     displayConfig: { insights: { mode: 'operational' } },
   };
   assertEquals(widgetPayload(table)['displayConfig'], table.displayConfig);
+});
+
+// A saved join names its source by query alias (`ds_<uuid>`), never by uuid.
+const CALLS_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const VOICEMAILS_ID = '11111111-2222-3333-4444-555555555555';
+const CALLS = 'ds_aaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee';
+const VOICEMAILS = 'ds_11111111_2222_3333_4444_555555555555';
+const joinedDashboard: DashboardWithWidgets = {
+  id: 'dash-1',
+  name: 'Voicemails',
+  layout: [],
+  widgets: [{
+    id: 'w1',
+    title: 'Voicemails and the call behind them',
+    chartType: 'table',
+    dataSourceId: VOICEMAILS_ID,
+    queryConfig: {
+      dimensions: [`${VOICEMAILS}.transcript`, `${CALLS}.customer_name`],
+      joins: [{
+        type: 'left',
+        source: CALLS,
+        leftField: `${VOICEMAILS}.call_id`,
+        rightField: `${CALLS}.call_id`,
+      }],
+    },
+  }],
+};
+const noRequests = { apiUrl: 'http://localhost:1', accessToken: 'unused', orgId: 'unused' };
+
+Deno.test('push finds a joined data source by its query alias', async () => {
+  await ensureSources(
+    noRequests,
+    joinedDashboard,
+    new Set([CALLS_ID, VOICEMAILS_ID]),
+    false,
+    'voicemails.json',
+  );
+});
+
+Deno.test('push still refuses a joined data source the org does not have', async () => {
+  const error = await assertRejects(
+    () =>
+      ensureSources(
+        noRequests,
+        joinedDashboard,
+        new Set([VOICEMAILS_ID]),
+        false,
+        'voicemails.json',
+      ),
+    UserError,
+  );
+  assertEquals(error.message.includes(`\n  ${CALLS_ID}\n`), true);
+});
+
+Deno.test('pull embeds the definition of a joined data source', () => {
+  const sources = [CALLS_ID, VOICEMAILS_ID].map((id): [string, DashboardDataSource] => [id, {
+    id,
+    name: id,
+    type: 'datastore',
+    dataStoreTableName: id,
+    recordSchema: { name: id, fields: {} },
+  }]);
+
+  const file = buildFileShape(joinedDashboard, new Map(sources));
+
+  assertEquals(
+    (file['dataSources'] as DashboardDataSource[]).map((d) => d.id),
+    [VOICEMAILS_ID, CALLS_ID],
+  );
 });

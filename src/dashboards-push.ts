@@ -20,6 +20,7 @@
 
 import { colors } from '@cliffy/ansi/colors';
 import { type ApiClient, apiFetch } from './api.ts';
+import { collectSourceIds } from './dashboards-get.ts';
 import {
   type Dashboard,
   type DashboardDataSource,
@@ -109,38 +110,14 @@ export function dashboardMetaBody(
   return body;
 }
 
-/** Every data-source id a file's widgets/filters reference. */
-function referencedSourceIds(file: DashboardFile): Set<string> {
-  const ids = new Set<string>();
-  for (const w of file.widgets ?? []) {
-    const dsId = w['dataSourceId'];
-    if (typeof dsId === 'string') ids.add(dsId);
-    const joins = (w['queryConfig'] as Record<string, unknown> | undefined)?.['joins'] as
-      | Array<{ source?: string }>
-      | undefined;
-    for (const j of joins ?? []) {
-      if (j.source) ids.add(j.source);
-    }
-  }
-  for (const fc of (file.filterConfig ?? []) as Array<Record<string, unknown>>) {
-    if (typeof fc['dataSourceId'] === 'string') ids.add(fc['dataSourceId'] as string);
-    const bindings = fc['bindings'] as Array<{ dataSourceId?: string }> | undefined;
-    for (const b of bindings ?? []) {
-      if (b.dataSourceId) ids.add(b.dataSourceId);
-    }
-  }
-  return ids;
-}
-
-async function ensureSources(
+export async function ensureSources(
   client: ApiClient,
   file: DashboardFile,
   existingIds: Set<string>,
   createMissing: boolean,
   label: string,
 ): Promise<void> {
-  const wanted = referencedSourceIds(file);
-  const missing = [...wanted].filter((id) => !existingIds.has(id));
+  const missing = collectSourceIds(file).filter((id) => !existingIds.has(id));
   if (missing.length === 0) return;
 
   if (!createMissing) {

@@ -8,6 +8,7 @@ import { type ApiClient, apiFetch } from './api.ts';
 import {
   type DashboardDataSource,
   type DashboardWithWidgets,
+  dataSourceAliasToId,
   fetchDataSources,
   resolveDashboardRef,
 } from './dashboards-refs.ts';
@@ -20,21 +21,33 @@ export interface DashboardsGetOptions {
   sources?: boolean;
 }
 
-/** Collect every data-source id a dashboard's widgets reference (including join sources). */
-export function collectSourceIds(dash: DashboardWithWidgets): string[] {
+/** The parts of a dashboard, fetched or authored in a file, that name data sources. */
+export interface SourceReferences {
+  widgets?: Array<Record<string, unknown>>;
+  filterConfig?: unknown[] | null;
+}
+
+/**
+ * Collect every data-source id a dashboard's widgets and filters reference.
+ * A join names its source by query alias (`ds_<uuid>`), so it is turned back
+ * into the id here: every caller compares the result to real source ids.
+ */
+export function collectSourceIds(dash: SourceReferences): string[] {
   const ids = new Set<string>();
+  const add = (ref: unknown): void => {
+    if (typeof ref === 'string' && ref) ids.add(dataSourceAliasToId(ref));
+  };
   for (const w of dash.widgets ?? []) {
-    if (w.dataSourceId) ids.add(w.dataSourceId);
-    const joins = w.queryConfig?.['joins'] as Array<{ source?: string }> | undefined;
-    for (const j of joins ?? []) {
-      if (j.source) ids.add(j.source);
-    }
+    add(w['dataSourceId']);
+    const joins = (w['queryConfig'] as Record<string, unknown> | undefined)?.['joins'] as
+      | Array<{ source?: string }>
+      | undefined;
+    for (const j of joins ?? []) add(j.source);
   }
-  for (const fc of dash.filterConfig ?? []) {
-    if (fc.dataSourceId) ids.add(fc.dataSourceId);
-    for (const b of fc.bindings ?? []) {
-      if (b.dataSourceId) ids.add(b.dataSourceId);
-    }
+  for (const fc of (dash.filterConfig ?? []) as Array<Record<string, unknown>>) {
+    add(fc['dataSourceId']);
+    const bindings = fc['bindings'] as Array<{ dataSourceId?: string }> | undefined;
+    for (const b of bindings ?? []) add(b.dataSourceId);
   }
   return [...ids];
 }

@@ -201,3 +201,40 @@ Deno.test('portable export preserves Insight widgets and the rolling date range 
     'last 30 minutes',
   );
 });
+
+Deno.test('portable export remaps a joined data source named by its query alias', () => {
+  const joinedId = '11111111-2222-3333-4444-555555555555';
+  const alias = (id: string) => `ds_${id.replace(/-/g, '_')}`;
+  const payload = buildExportPayload({
+    ...dash,
+    widgets: [{
+      id: 'joined',
+      title: 'Joined',
+      chartType: 'table',
+      dataSourceId: SRC_ID,
+      queryConfig: {
+        dimensions: [`${alias(joinedId)}.name`],
+        joins: [{
+          type: 'left',
+          source: alias(joinedId),
+          leftField: `${alias(SRC_ID)}.call_id`,
+          rightField: `${alias(joinedId)}.call_id`,
+        }],
+      },
+    }],
+  }, [source, { ...source, id: joinedId, name: 'Agents' }]);
+
+  assertEquals(
+    (payload['dataSources'] as Record<string, unknown>[]).map((d) => [d['exportId'], d['name']]),
+    [['ds-0', 'Five9 Call Log'], ['ds-1', 'Agents']],
+  );
+  assertEquals((payload['widgets'] as Record<string, unknown>[])[0]?.['queryConfig'], {
+    dimensions: ['ds-1.name'],
+    joins: [{
+      type: 'left',
+      source: 'ds-1',
+      leftField: 'ds-0.call_id',
+      rightField: 'ds-1.call_id',
+    }],
+  });
+});

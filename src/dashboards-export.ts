@@ -21,6 +21,7 @@ import { colors } from '@cliffy/ansi/colors';
 import {
   type DashboardDataSource,
   type DashboardWithWidgets,
+  dataSourceAliasToId,
   fetchDashboard,
   fetchDataSources,
   isAgentInsightsWidget,
@@ -185,7 +186,7 @@ export function buildExportPayload(
       result['joins'] = (joins as Record<string, unknown>[]).map((j) => ({
         ...j,
         source: typeof j['source'] === 'string'
-          ? (idToExportId.get(j['source'] as string) ?? j['source'])
+          ? (idToExportId.get(dataSourceAliasToId(j['source'])) ?? j['source'])
           : j['source'],
         leftField: typeof j['leftField'] === 'string'
           ? rewriteAliasString(j['leftField'] as string)
